@@ -14,8 +14,8 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 ## Things that hold, with gotchas
 
 - **uiohook-napi 1.5.5:** prebuilt for darwin-arm64 and win32-x64, and gives global key down and key up. It is lightly maintained, with open reports of a macOS startup deadlock. It sits behind an interface. Fallback: a small native helper (CGEventTap on macOS, `WH_KEYBOARD_LL` on Windows). On macOS it needs Accessibility, and possibly Input Monitoring.
-- **Deepgram Flux:** `wss://api.deepgram.com/v2/listen`, model `flux-general-en`, `linear16` at 16 kHz in 80 ms chunks. Events arrive as `TurnInfo` (`StartOfTurn`, `EagerEndOfTurn`, `TurnResumed`, `EndOfTurn`). On push-to-talk release, send `ForceEndTurn`. The JS SDK connects with `client.listen.v2.connect(...)`.
-- **ElevenLabs:** `eleven_flash_v2_5` on `wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_16000`. Always set `model_id`, because the endpoint otherwise defaults to `eleven_multilingual_v2`. The newer `eleven_v4_turbo` works only on the dialogue WebSocket.
+- **Deepgram Flux:** `wss://api.deepgram.com/v2/listen`, model `flux-general-en`, `linear16` at 16 kHz in 80 ms chunks. Events arrive as `TurnInfo` (`StartOfTurn`, `EagerEndOfTurn`, `TurnResumed`, `EndOfTurn`). On push-to-talk release, send `ForceEndTurn`. We use a raw `ws` socket rather than the SDK, because the protocol is small and this keeps the frame path free of extra buffering.
+- **ElevenLabs:** `eleven_flash_v2_5` on `wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000`. Always set `model_id`, because the endpoint otherwise defaults to `eleven_multilingual_v2`. The newer `eleven_v4_turbo` works only on the dialogue WebSocket.
 - **sharp 0.35:** works in the Electron main process. Unpack it from asar when packaging.
 
 ## Claude API notes for later milestones
@@ -25,3 +25,13 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **The toolset's token overhead is not in the docs.** Measure it with `count_tokens` (M3).
 - **Screenshot pruning (M3):** on Haiku 5.5 and Sonnet 5.5, removing an old screenshot invalidates every later thinking block. Use the docs' pattern instead: keep the last 3 screenshots and prune in batches every ~25 turns. Set `prefix_mismatch_behavior: "drop_block"` and use `thinking: {type: "adaptive"}`. Use at most 4 cache breakpoints: one after the system prompt and tools, plus up to 3 on recent `tool_result`s.
 - **Thinking:** Sonnet 5.5 cannot disable thinking. The nearest option is `{type: "between_tools"}`, at effort `high` or below. Haiku 5.5 defaults to effort `medium`. Thinking text is hidden by default; use `display: "summarized"` to see it.
+
+## M1 choices
+
+- **Push to talk:** Control + Option. A hold under 150 ms, or any other key pressed during the hold, cancels it so normal shortcuts still work. Escape twice within 1 s stops everything.
+- **One socket per reply:** the ElevenLabs socket opens on hotkey down, while you are still talking, so the handshake is done before the first sentence. Each sentence is sent with `flush: true` so audio starts without waiting for more text.
+- **Warm Claude connection:** on hotkey down we make a free `models.retrieve` call (at most every 30 s), so the real request reuses an open HTTPS connection.
+- **Claude settings for voice:** `claude-haiku-5-5`, effort `low`, `max_tokens` 1024, a cached system prompt, the last 10 exchanges as text history.
+- **Barge-in history:** when interrupted, the history keeps only the sentences that had started playing, followed by "…".
+- **Offline voice:** macOS `say` renders each sentence to a WAV file in a temp folder, which is deleted afterwards. Windows SAPI comes in M6.
+- **Microphone:** only the overlay window may use it, and only for audio (a session permission handler enforces this).

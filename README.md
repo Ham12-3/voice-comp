@@ -4,7 +4,12 @@ A desktop voice buddy that lives next to your cursor. Hold a hotkey, talk, and i
 
 - Spec: [docs/PROMPT.md](docs/PROMPT.md)
 - Changes from the spec, and the docs we checked: [docs/decisions.md](docs/decisions.md)
-- Current milestone: **M0** (skeleton and permissions). Checklist: [docs/M0-acceptance.md](docs/M0-acceptance.md)
+- Done: **M0** (skeleton and permissions). Checklist: [docs/M0-acceptance.md](docs/M0-acceptance.md)
+- Current milestone: **M1** (voice loop). Checklist: [docs/M1-acceptance.md](docs/M1-acceptance.md)
+
+## API keys
+
+Paste them in the app's window under **API keys**: Deepgram (speech-to-text), Claude, and optionally ElevenLabs (voice; without it the macOS voice is used). For development, Claude can instead use an `ant auth login` sign-in, and any key can come from the `ANTHROPIC_API_KEY`, `DEEPGRAM_API_KEY` or `ELEVENLABS_API_KEY` environment variables.
 
 ## Requirements
 
@@ -32,9 +37,14 @@ npm run check
 ## Layout
 
 ```
-src/main        Electron main process: app, tray, overlay window, permissions, IPC
+src/main        Electron main process: app, tray, windows, permissions, IPC
+  orchestrator.ts   the state machine (idle, listening, thinking, speaking)
+  assistant.ts      wires providers, hotkey and overlay together
+  agent/            Claude client, prompts, history
+  voice/            STT (Deepgram), TTS (ElevenLabs, macOS say), sentence chunker
+  hotkeys/          push to talk and Escape twice (uiohook-napi)
 src/preload     Exposes a small typed API (window.buddy) to the renderers
 src/shared      Types and pure logic used by every process
-src/renderer    overlay/ (buddy cursor) and panel/ (permissions, later settings)
+src/renderer    overlay/ (buddy, captions), panel/ (permissions, keys), audio/ (mic, playback)
 tests           Unit tests (vitest)
 ```

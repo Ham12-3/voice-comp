@@ -48,6 +48,8 @@ export class Overlay {
         nodeIntegration: false,
         backgroundThrottling: false,
         spellcheck: false,
+        // The overlay never gets a click, so audio must play without one.
+        autoplayPolicy: 'no-user-gesture-required',
       },
     });
     this.win = win;

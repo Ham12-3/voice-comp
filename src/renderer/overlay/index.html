@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:"
     />
     <title>Voice Buddy overlay</title>
     <link rel="stylesheet" href="./overlay.css" />
@@ -13,7 +13,11 @@
     <div id="debug-border" hidden>
       <span id="debug-label">overlay</span>
     </div>
-    <div id="buddy" aria-hidden="true"></div>
+    <div id="buddy" aria-hidden="true">
+      <div class="ring"></div>
+      <div class="dot"></div>
+    </div>
+    <div id="caption" hidden></div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

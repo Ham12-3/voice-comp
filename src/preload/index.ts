@@ -2,11 +2,26 @@
 // direct access to Node or ipcRenderer.
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import { IPC, type BuddyApi, type CursorPoint } from '../shared/ipc';
+import {
+  IPC,
+  type BuddyApi,
+  type BuddyState,
+  type CursorPoint,
+  type HotkeyState,
+  type PcmChunk,
+  type TurnRef,
+} from '../shared/ipc';
 import type { PermissionId, PermissionReport } from '../shared/permissions';
+import type { SecretId, SecretStatus } from '../shared/secrets';
 
 function subscribe<T>(channel: string, cb: (value: T) => void): () => void {
   const listener = (_e: IpcRendererEvent, value: T) => cb(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+function subscribeEmpty(channel: string, cb: () => void): () => void {
+  const listener = () => cb();
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 }
@@ -20,12 +35,34 @@ const api: BuddyApi = {
     openSettings: (id: PermissionId) =>
       ipcRenderer.invoke(IPC.permissionsOpenSettings, id) as Promise<void>,
   },
+  secrets: {
+    status: () => ipcRenderer.invoke(IPC.secretsStatus) as Promise<SecretStatus[]>,
+    set: (id: SecretId, value: string) =>
+      ipcRenderer.invoke(IPC.secretsSet, id, value) as Promise<SecretStatus[]>,
+  },
   app: {
     relaunch: () => ipcRenderer.invoke(IPC.appRelaunch) as Promise<void>,
+  },
+  hotkey: {
+    onState: (cb) => subscribe<HotkeyState>(IPC.hotkeyState, cb),
   },
   overlay: {
     onCursor: (cb) => subscribe<CursorPoint>(IPC.overlayCursor, cb),
     onDebug: (cb) => subscribe<boolean>(IPC.overlayDebug, cb),
+    onState: (cb) => subscribe<BuddyState>(IPC.buddyState, cb),
+  },
+  mic: {
+    onStart: (cb) => subscribe<TurnRef>(IPC.micStart, cb),
+    onStop: (cb) => subscribeEmpty(IPC.micStop, cb),
+    sendFrame: (pcm) => ipcRenderer.send(IPC.micFrame, pcm),
+    reportError: (message) => ipcRenderer.send(IPC.micError, message),
+  },
+  audio: {
+    onPlay: (cb) => subscribe<PcmChunk>(IPC.audioPlay, cb),
+    onEndOfStream: (cb) => subscribe<TurnRef>(IPC.audioEndOfStream, cb),
+    onStop: (cb) => subscribeEmpty(IPC.audioStop, cb),
+    reportStarted: (t) => ipcRenderer.send(IPC.audioStarted, t),
+    reportFinished: (t) => ipcRenderer.send(IPC.audioFinished, t),
   },
 };
 

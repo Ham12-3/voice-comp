@@ -2,6 +2,7 @@
 // it updates as soon as you flip a switch in System Settings.
 
 import type { PermissionId, PermissionInfo, PermissionReport } from '../../shared/permissions';
+import { mountKeys } from './keys';
 import { STATUS_LABEL, actionFor, summaryText } from './view';
 
 const list = document.getElementById('perm-list') as HTMLUListElement;
@@ -88,3 +89,31 @@ setInterval(() => {
 }, 2000);
 
 void refresh();
+
+// ---------- push-to-talk test ----------
+
+const hotkeyBadge = document.getElementById('hotkey-badge') as HTMLSpanElement;
+const hotkeyHelp = document.getElementById('hotkey-help') as HTMLDivElement;
+let hotkeySeen = false;
+
+api.hotkey.onState((s) => {
+  if (s === 'not-running') {
+    hotkeyBadge.className = 'badge missing';
+    hotkeyBadge.textContent = 'Waiting';
+    hotkeyHelp.textContent = 'Needs Accessibility (above). It starts by itself once granted.';
+    return;
+  }
+  hotkeyHelp.textContent = 'Release to send. Press Escape twice to stop it.';
+  if (s === 'pressed') {
+    hotkeySeen = true;
+    hotkeyBadge.className = 'badge pressed';
+    hotkeyBadge.textContent = 'Pressed';
+  } else {
+    hotkeyBadge.className = hotkeySeen ? 'badge granted' : 'badge missing';
+    hotkeyBadge.textContent = hotkeySeen ? 'Working' : 'Not tested';
+  }
+});
+
+// ---------- API keys ----------
+
+void mountKeys(document.getElementById('key-list') as HTMLUListElement);

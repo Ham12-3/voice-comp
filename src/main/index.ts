@@ -1,11 +1,15 @@
-// App entry: single instance, menu bar app, overlay + tray + permissions panel.
+// App entry: single instance, menu bar app, overlay + tray + panel, and the
+// voice assistant (hotkey -> STT -> Claude -> TTS).
 
-import { app, shell } from 'electron';
+import { app, session, shell, type WebContents } from 'electron';
 import { join } from 'node:path';
+import { IPC, type HotkeyState } from '../shared/ipc';
+import { createAssistant, type Assistant } from './assistant';
 import { config } from './config';
 import { registerIpc } from './ipc';
 import { createLogger, initLogger } from './logger';
 import { getPermissionReport } from './permissions';
+import { loadSecrets } from './secrets';
 import { AppTray } from './tray';
 import { Overlay } from './windows/overlay';
 import { Panel } from './windows/panel';
@@ -31,6 +35,7 @@ async function start(): Promise<void> {
     arch: process.arch,
   });
 
+  await loadSecrets();
   registerIpc();
 
   const overlay = new Overlay();
@@ -47,20 +52,44 @@ async function start(): Promise<void> {
   });
 
   await overlay.create();
+  allowMicrophoneFor(() => overlay.window?.webContents);
   tray.create();
+
+  let hotkeyState: HotkeyState = 'not-running';
+  const assistant: Assistant = createAssistant(overlay, (s) => {
+    hotkeyState = s;
+    panel.send(IPC.hotkeyState, s);
+  });
+  hotkeyState = assistant.hotkeys.running ? 'idle' : 'not-running';
+  panel.onLoad(() => panel.send(IPC.hotkeyState, assistant.hotkeys.running ? hotkeyState : 'not-running'));
 
   app.on('second-instance', () => void panel.show());
   // Tray app: closing windows does not quit.
   app.on('window-all-closed', () => undefined);
   app.on('will-quit', () => {
+    assistant.stop();
     overlay.destroy();
     tray.destroy();
   });
 
-  // First run, or anything missing: show the permissions screen.
+  // First run, or anything missing: show the panel.
   const report = getPermissionReport();
   log.info('permissions', report.permissions.map((p) => `${p.id}=${p.status}`));
   if (!report.allGranted) await panel.show();
+}
+
+/** Only the overlay may use the microphone, and only audio. */
+function allowMicrophoneFor(getOverlay: () => WebContents | undefined): void {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const isOverlay = wc === getOverlay();
+    const audioOnly =
+      'mediaTypes' in details &&
+      Array.isArray(details.mediaTypes) &&
+      details.mediaTypes.every((t) => t === 'audio');
+    callback(isOverlay && permission === 'media' && audioOnly);
+  });
+  ses.setPermissionCheckHandler((wc, permission) => wc === getOverlay() && permission === 'media');
 }
 
 /** No navigation or new windows from any renderer. Links open in the browser. */

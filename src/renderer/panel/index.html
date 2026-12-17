@@ -34,6 +34,19 @@
       <p id="dev-note" class="note" hidden>
         Running in development: macOS lists this app as "Electron" in System Settings.
       </p>
+
+      <h2>Push to talk</h2>
+      <div class="card hotkey-card">
+        <div>
+          <div class="name">Hold <kbd>Control</kbd> + <kbd>Option</kbd> and talk</div>
+          <div class="why" id="hotkey-help">Release to send. Press Escape twice to stop it.</div>
+        </div>
+        <span id="hotkey-badge" class="badge missing">Not tested</span>
+      </div>
+
+      <h2>API keys</h2>
+      <p class="sub">Stored encrypted on this Mac. They never leave the app except to call each service.</p>
+      <ul id="key-list"></ul>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

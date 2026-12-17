@@ -1,5 +1,5 @@
-// The panel window: permissions screen now, settings later. Closing it hides
-// it; the app keeps running in the menu bar.
+// The panel window: permissions and settings. Closing it hides it; the app
+// keeps running in the menu bar.
 
 import { app, BrowserWindow } from 'electron';
 import { loadPage, preloadPath } from './load';
@@ -7,6 +7,7 @@ import { loadPage, preloadPath } from './load';
 export class Panel {
   private win: BrowserWindow | undefined;
   private quitting = false;
+  private readonly loadListeners: Array<() => void> = [];
 
   constructor() {
     app.on('before-quit', () => {
@@ -23,10 +24,20 @@ export class Panel {
     app.focus({ steal: true });
   }
 
+  /** Runs every time the panel page (re)loads, to push current state to it. */
+  onLoad(listener: () => void): void {
+    this.loadListeners.push(listener);
+  }
+
+  send(channel: string, payload?: unknown): void {
+    const wc = this.win?.webContents;
+    if (wc && !wc.isDestroyed()) wc.send(channel, payload);
+  }
+
   private async create(): Promise<void> {
     const win = new BrowserWindow({
-      width: 520,
-      height: 520,
+      width: 540,
+      height: 760,
       useContentSize: true,
       show: false,
       resizable: false,
@@ -44,6 +55,9 @@ export class Panel {
       if (this.quitting) return;
       e.preventDefault();
       win.hide();
+    });
+    win.webContents.on('did-finish-load', () => {
+      for (const l of this.loadListeners) l();
     });
     this.win = win;
     await loadPage(win, 'panel');

@@ -1,6 +1,7 @@
 // IPC channel names and payload types. One place, so main and renderers agree.
 
 import type { PermissionId, PermissionReport } from './permissions';
+import type { SecretId, SecretStatus } from './secrets';
 
 export const IPC = {
   // panel -> main (invoke)
@@ -8,9 +9,24 @@ export const IPC = {
   permissionsRequest: 'permissions:request',
   permissionsOpenSettings: 'permissions:open-settings',
   appRelaunch: 'app:relaunch',
+  secretsStatus: 'secrets:status',
+  secretsSet: 'secrets:set',
+  // main -> panel (send)
+  hotkeyState: 'hotkey:state',
   // main -> overlay (send)
   overlayCursor: 'overlay:cursor',
   overlayDebug: 'overlay:debug',
+  buddyState: 'buddy:state',
+  micStart: 'mic:start',
+  micStop: 'mic:stop',
+  audioPlay: 'audio:play',
+  audioEndOfStream: 'audio:end-of-stream',
+  audioStop: 'audio:stop',
+  // overlay -> main (send)
+  micFrame: 'mic:frame',
+  micError: 'mic:error',
+  audioStarted: 'audio:started',
+  audioFinished: 'audio:finished',
 } as const;
 
 /** Cursor position in the overlay window's own coordinates (DIPs). */
@@ -18,6 +34,28 @@ export interface CursorPoint {
   x: number;
   y: number;
 }
+
+export type BuddyMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+
+export interface BuddyState {
+  mode: BuddyMode;
+  /** What it heard (while listening) or what it is saying. */
+  caption?: string;
+  captionKind?: 'user' | 'assistant' | 'notice';
+}
+
+/** One chunk of mono signed 16-bit little-endian PCM. */
+export interface PcmChunk {
+  turnId: number;
+  sampleRate: number;
+  pcm: Uint8Array;
+}
+
+export interface TurnRef {
+  turnId: number;
+}
+
+export type HotkeyState = 'idle' | 'pressed' | 'not-running';
 
 /** The API the preload script exposes on `window.buddy`. */
 export interface BuddyApi {
@@ -27,12 +65,33 @@ export interface BuddyApi {
     request(id: PermissionId): Promise<PermissionReport>;
     openSettings(id: PermissionId): Promise<void>;
   };
+  secrets: {
+    status(): Promise<SecretStatus[]>;
+    set(id: SecretId, value: string): Promise<SecretStatus[]>;
+  };
   app: {
     relaunch(): Promise<void>;
+  };
+  hotkey: {
+    onState(cb: (s: HotkeyState) => void): () => void;
   };
   overlay: {
     /** Returns an unsubscribe function. */
     onCursor(cb: (p: CursorPoint) => void): () => void;
     onDebug(cb: (on: boolean) => void): () => void;
+    onState(cb: (s: BuddyState) => void): () => void;
+  };
+  mic: {
+    onStart(cb: (t: TurnRef) => void): () => void;
+    onStop(cb: () => void): () => void;
+    sendFrame(pcm: ArrayBuffer): void;
+    reportError(message: string): void;
+  };
+  audio: {
+    onPlay(cb: (c: PcmChunk) => void): () => void;
+    onEndOfStream(cb: (t: TurnRef) => void): () => void;
+    onStop(cb: () => void): () => void;
+    reportStarted(t: TurnRef): void;
+    reportFinished(t: TurnRef): void;
   };
 }
