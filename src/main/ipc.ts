@@ -1,7 +1,8 @@
 // Registers the main-process side of invoke-style IPC. Input from renderers
 // is validated here, because renderers are treated as untrusted.
 
-import { app, ipcMain } from 'electron';
+import { app, ipcMain, shell } from 'electron';
+import type { ActionLog } from './actionLog';
 import { IPC } from '../shared/ipc';
 import { PERMISSION_ORDER, type PermissionId } from '../shared/permissions';
 import { isSecretId } from '../shared/secrets';
@@ -15,7 +16,12 @@ function asPermissionId(value: unknown): PermissionId {
   throw new Error(`Unknown permission: ${String(value)}`);
 }
 
-export function registerIpc(): void {
+export function registerIpc(actionLog: ActionLog): void {
+  ipcMain.handle(IPC.actionsList, () => actionLog.recent(200));
+  ipcMain.handle(IPC.actionsOpenFile, async () => {
+    // Show the file in Finder rather than opening it in some app.
+    shell.showItemInFolder(actionLog.file);
+  });
   ipcMain.handle(IPC.permissionsGet, () => getPermissionReport());
   ipcMain.handle(IPC.permissionsRequest, (_e, id: unknown) => requestPermission(asPermissionId(id)));
   ipcMain.handle(IPC.permissionsOpenSettings, (_e, id: unknown) =>

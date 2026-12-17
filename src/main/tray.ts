@@ -8,6 +8,7 @@ export interface TrayActions {
   isDebugBorderOn(): boolean;
   setDebugBorder(on: boolean): void;
   openPermissions(): void;
+  openActionLog(): void;
   runPointingTest(): void;
   getMode(): 'auto' | 'guide' | 'do';
   setMode(mode: 'auto' | 'guide' | 'do'): void;
@@ -77,7 +78,8 @@ export class AppTray {
           this.refresh();
         },
       },
-      { label: 'Permissions…', click: () => a.openPermissions() },
+      { label: 'Permissions and keys…', click: () => a.openPermissions() },
+      { label: 'Action log…', click: () => a.openActionLog() },
       {
         label: 'Developer',
         submenu: [{ label: 'Run pointing test (10 Claude calls)…', click: () => a.runPointingTest() }],

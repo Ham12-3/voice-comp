@@ -5,6 +5,7 @@ import { app, dialog, session, shell, type WebContents } from 'electron';
 import { join } from 'node:path';
 import { IPC, type HotkeyState } from '../shared/ipc';
 import { describeClaudeError } from './agent/claudeClient';
+import { ActionLog } from './actionLog';
 import { createAssistant, type Assistant } from './assistant';
 import { config } from './config';
 import { registerIpc } from './ipc';
@@ -38,7 +39,8 @@ async function start(): Promise<void> {
   });
 
   await loadSecrets();
-  registerIpc();
+  const actionLog = new ActionLog(join(app.getPath('userData'), 'logs'));
+  registerIpc(actionLog);
 
   const overlay = new Overlay();
   const panel = new Panel();
@@ -68,6 +70,8 @@ async function start(): Promise<void> {
       overlay.setDebug(on);
     },
     openPermissions: () => void panel.show(),
+    openActionLog: () =>
+      void panel.show().then(() => panel.send(IPC.panelShowLog)),
     runPointingTest: () => void pointingTest(),
     getMode: () => config.mode.setting,
     setMode: (mode) => {
@@ -84,7 +88,7 @@ async function start(): Promise<void> {
   tray.create();
 
   let hotkeyState: HotkeyState = 'not-running';
-  assistant = createAssistant(overlay, (s) => {
+  assistant = createAssistant(overlay, actionLog, (s) => {
     hotkeyState = s;
     panel.send(IPC.hotkeyState, s);
   });

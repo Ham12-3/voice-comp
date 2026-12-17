@@ -8,9 +8,14 @@
 // conversation before them (preserved thinking), so nothing already sent is
 // edited. A request that was cancelled before Claude answered was never part
 // of the conversation, so its content goes back into the next one.
+//
+// Safety (M4): Claude calls request_confirmation before risky steps, and the
+// SafetyGate checks every action as a backup. Either one pauses the batch at
+// that action until the user answers; a yes carries on from there.
 
 import type Anthropic from '@anthropic-ai/sdk';
 import type { InputExecutor, ExecAction, MouseButton } from '../control/executor';
+import type { GateAction, GateDecision, SafetyGate } from '../control/safetyGate';
 import { imageToScreen, screenToImage } from '../screen/coords';
 import type { ImageOut, Point, ScreenPort, ScreenShot } from '../screen/types';
 import type { AgentStepOptions, AgentStepResult } from './claudeClient';
@@ -21,9 +26,24 @@ export const NOT_EXECUTED = 'Not executed: an earlier computer action in this tu
 const LOOK_ONLY = new Set(['screenshot', 'zoom', 'cursor_position']);
 
 export const NOT_EXECUTED_PAUSED = 'Not executed: the user paused the task before this action.';
+export const NOT_EXECUTED_DECLINED = 'Not executed: the user did not approve an earlier step in this turn.';
+export const CONFIRM_TOOL = 'request_confirmation';
 
-export type DoOutcome = 'done' | 'paused' | 'stopped' | 'limit';
-export type PauseReason = 'takeover' | 'interrupt' | 'limit' | 'error';
+export type DoOutcome = 'done' | 'paused' | 'stopped' | 'limit' | 'confirm';
+export type PauseReason = 'takeover' | 'interrupt' | 'limit' | 'error' | 'confirm';
+
+/** A step waiting for the user's yes. */
+export interface PendingConfirmation {
+  summary: string;
+  /** Claude asked (tool), or the safety check caught it (gate). */
+  via: 'tool' | 'gate';
+}
+
+/** Something the safety layer did, for the action log. */
+export interface SafetyEvent {
+  kind: 'confirm' | 'approved' | 'declined' | 'blocked';
+  text: string;
+}
 export type DoStatus = 'ready' | 'running' | 'paused' | 'stopped' | 'finished';
 
 export interface DoStepInfo {
@@ -45,6 +65,8 @@ export interface DoTaskDeps {
   llm: DoLlm;
   screen: ScreenPort;
   exec: Pick<InputExecutor, 'run' | 'cursor'>;
+  /** Checks every action before it runs (M4). */
+  gate?: Pick<SafetyGate, 'check'>;
   limits: {
     /** Claude turns per run before stopping to ask. */
     maxSteps: number;
@@ -65,6 +87,22 @@ export interface DoRunIo {
   flush(): void;
   onAction?(description: string): void;
   onStep?(info: DoStepInfo): void;
+  onSafety?(event: SafetyEvent): void;
+}
+
+/** A turn's actions, which may stop part way for a confirmation. */
+interface Batch {
+  uses: Anthropic.ToolUseBlock[];
+  results: ResultBlock[];
+  next: number;
+  failed: boolean;
+  declined: boolean;
+  /** Indexes the user approved (gate) or answered (tool). */
+  answers: Map<number, { approved: boolean; words: string }>;
+  narration: string;
+  descriptions: string[];
+  info: Omit<DoStepInfo, 'actionsMs' | 'actions'>;
+  actionsMs: number;
 }
 
 type ResultBlock = Anthropic.ToolResultBlockParam;
@@ -82,6 +120,12 @@ export class DoTask {
   private execAbort: AbortController | undefined;
   private finishedAt = 0;
   private active: Promise<void> | undefined;
+  private batch: Batch | undefined;
+  private confirmation: PendingConfirmation | undefined;
+  /** A yes to request_confirmation also covers the next risky action. */
+  private approvedAhead = 0;
+  /** Where the agent last clicked, in screenshot pixels (for the field check). */
+  private lastClick: Point | undefined;
   private readonly now: () => number;
 
   constructor(
@@ -116,6 +160,23 @@ export class DoTask {
     if (this.statusValue === 'paused') return this.now() - this.finishedAt;
     if (this.statusValue === 'finished') return this.now() - this.finishedAt;
     return 0;
+  }
+
+  /** The step waiting for the user's yes, if any. */
+  get pendingConfirmation(): PendingConfirmation | undefined {
+    return this.confirmation;
+  }
+
+  /**
+   * The user's answer to a pending confirmation. Run again afterwards: a yes
+   * carries on with the batch, a no tells Claude what the user said.
+   */
+  answer(approved: boolean, words: string): void {
+    const b = this.batch;
+    const c = this.confirmation;
+    if (!b || !c) return;
+    b.answers.set(b.next, { approved, words });
+    this.confirmation = undefined;
   }
 
   /** No room for more screenshots: the task cannot go on. */
@@ -154,6 +215,7 @@ export class DoTask {
   stop(): void {
     if (this.statusValue === 'stopped') return;
     this.statusValue = 'stopped';
+    this.confirmation = undefined;
     this.stepAbort?.abort();
     this.execAbort?.abort();
   }
@@ -184,6 +246,24 @@ export class DoTask {
 
     for (;;) {
       if (this.statusValue !== 'running') return this.outcome();
+      if (this.batch) {
+        // Run (or carry on with) the current turn's actions.
+        const b = this.batch;
+        const a0 = this.now();
+        const done = await this.runBatch(b, io);
+        b.actionsMs += this.now() - a0;
+        if (!done) {
+          if (this.statusValue !== 'running') return this.outcome();
+          this.statusValue = 'paused';
+          this.pauseWhy = 'confirm';
+          this.finishedAt = this.now();
+          return 'confirm';
+        }
+        this.batch = undefined;
+        this.pending = [...b.results, ...this.pending];
+        io.onStep?.({ ...b.info, actionsMs: Math.round(b.actionsMs), actions: b.descriptions });
+        continue;
+      }
       if (stepsThisRun >= this.d.limits.maxSteps || this.now() - started > this.d.limits.maxMs) {
         return this.limit();
       }
@@ -201,6 +281,7 @@ export class DoTask {
       this.stepAbort = new AbortController();
       const t0 = this.now();
       let firstText: number | undefined;
+      let narration = '';
       let res: AgentStepResult;
       try {
         res = await this.d.llm.step({
@@ -209,6 +290,7 @@ export class DoTask {
           onText: (delta) => {
             if (this.statusValue !== 'running') return;
             firstText ??= this.now();
+            narration += delta;
             io.say(delta);
           },
           onBlockEnd: () => io.flush(),
@@ -236,11 +318,19 @@ export class DoTask {
         io.onStep?.(this.stepInfo(llmMs, firstText, t0, 0, [], res));
         return this.outcome();
       }
-
-      const a0 = this.now();
-      const descriptions: string[] = [];
-      this.pending = await this.runBatch(uses, io, descriptions);
-      io.onStep?.(this.stepInfo(llmMs, firstText, t0, this.now() - a0, descriptions, res));
+      if (this.approvedAhead > 0) this.approvedAhead--; // a yes covers this turn and the next
+      this.batch = {
+        uses,
+        results: [],
+        next: 0,
+        failed: false,
+        declined: false,
+        answers: new Map(),
+        narration,
+        descriptions: [],
+        info: this.stepInfo(llmMs, firstText, t0, 0, [], res),
+        actionsMs: 0,
+      };
     }
   }
 
@@ -283,35 +373,81 @@ export class DoTask {
     return info;
   }
 
-  /** Runs one turn's actions in order; the first failure skips the rest. */
-  private async runBatch(uses: Anthropic.ToolUseBlock[], io: DoRunIo, descriptions: string[]): Promise<UserBlock[]> {
-    const results: ResultBlock[] = [];
-    let failed = false;
-    for (const use of uses) {
-      if (failed) {
-        results.push(errorResult(use, NOT_EXECUTED));
+  /**
+   * Runs a turn's actions in order from where it left off; the first failure
+   * skips the rest. Returns false when it stops to wait for a confirmation.
+   */
+  private async runBatch(b: Batch, io: DoRunIo): Promise<boolean> {
+    for (; b.next < b.uses.length; b.next++) {
+      const use = b.uses[b.next]!;
+      if (b.failed) {
+        b.results.push(errorResult(use, NOT_EXECUTED));
+        continue;
+      }
+      if (b.declined) {
+        b.results.push(errorResult(use, NOT_EXECUTED_DECLINED));
         continue;
       }
       if (this.statusValue !== 'running') {
-        results.push(errorResult(use, NOT_EXECUTED_PAUSED));
+        b.results.push(errorResult(use, NOT_EXECUTED_PAUSED));
         continue;
       }
+      const answer = b.answers.get(b.next);
+
+      if (use.name === CONFIRM_TOOL && use.toolset_name !== 'computer') {
+        const summary = confirmSummary(use);
+        if (!answer) {
+          this.confirmation = { summary, via: 'tool' };
+          io.onSafety?.({ kind: 'confirm', text: summary });
+          return false;
+        }
+        io.onSafety?.({ kind: answer.approved ? 'approved' : 'declined', text: `${summary} (user said: ${answer.words})` });
+        if (answer.approved) this.approvedAhead = 2;
+        else b.declined = true;
+        b.results.push({
+          type: 'tool_result',
+          tool_use_id: use.id,
+          content: answer.approved
+            ? `The user approved. They said: "${answer.words}". Go ahead with exactly this step.`
+            : `The user did not approve. They said: "${answer.words}". Do not do this step; follow what they said.`,
+        });
+        continue;
+      }
+
       try {
+        // The safety check, unless the user already approved this action.
+        if (!answer && this.d.gate) {
+          const decision = await this.d.gate.check(gateAction(use, this.shot), {
+            shot: this.shot,
+            narration: b.narration,
+            lastClick: this.lastClick,
+          });
+          const stop = this.applyGate(decision, use, io);
+          if (stop === 'wait') return false;
+        } else if (answer && !answer.approved) {
+          io.onSafety?.({ kind: 'declined', text: `${describe(use)} (user said: ${answer.words})` });
+          b.declined = true;
+          b.results.push(errorResult(use, `Not executed: the user did not approve this action. They said: "${answer.words}".`));
+          continue;
+        } else if (answer) {
+          io.onSafety?.({ kind: 'approved', text: `${describe(use)} (user said: ${answer.words})` });
+        }
+
         const description = describe(use);
-        descriptions.push(description);
+        b.descriptions.push(description);
         io.onAction?.(description);
-        results.push({ type: 'tool_result', tool_use_id: use.id, toolset_name: 'computer', content: await this.execute(use) });
+        b.results.push({ type: 'tool_result', tool_use_id: use.id, toolset_name: 'computer', content: await this.execute(use) });
       } catch (err) {
-        failed = true;
-        results.push(errorResult(use, `Error: ${err instanceof Error ? err.message : String(err)}`));
+        b.failed = true;
+        b.results.push(errorResult(use, `Error: ${err instanceof Error ? err.message : String(err)}`));
       }
     }
 
     // Show Claude the result of the batch without spending a turn on it.
-    const last = results[results.length - 1];
-    const lastUse = uses[uses.length - 1];
-    const endsWithImage = lastUse && (lastUse.name === 'screenshot' || lastUse.name === 'zoom') && !failed;
-    const changedScreen = uses.some((u) => !LOOK_ONLY.has(u.name));
+    const last = b.results[b.results.length - 1];
+    const lastUse = b.uses[b.uses.length - 1];
+    const endsWithImage = lastUse && (lastUse.name === 'screenshot' || lastUse.name === 'zoom') && !b.failed;
+    const changedScreen = b.uses.some((u) => !LOOK_ONLY.has(u.name) && u.name !== CONFIRM_TOOL);
     if (last && !last.is_error && !endsWithImage && changedScreen && this.statusValue === 'running') {
       try {
         await sleep(this.d.limits.settleMs);
@@ -321,7 +457,25 @@ export class DoTask {
         // Claude can ask for a screenshot itself.
       }
     }
-    return results;
+    return true;
+  }
+
+  /** Acts on the gate's decision: throws to block, 'wait' to ask the user. */
+  private applyGate(decision: GateDecision, use: Anthropic.ToolUseBlock, io: DoRunIo): 'go' | 'wait' {
+    if (decision.kind === 'allow') return 'go';
+    if (decision.kind === 'block') {
+      io.onSafety?.({ kind: 'blocked', text: `${describe(use)}: ${decision.reason}` });
+      throw new Error(`Blocked by a safety rule. ${decision.reason} Stop and ask the user to do it.`);
+    }
+    if (this.approvedAhead > 0) {
+      // Claude already asked and the user said yes.
+      this.approvedAhead = 0;
+      io.onSafety?.({ kind: 'approved', text: `${describe(use)} (covered by the user's earlier yes)` });
+      return 'go';
+    }
+    this.confirmation = { summary: decision.summary, via: 'gate' };
+    io.onSafety?.({ kind: 'confirm', text: `${describe(use)}: ${decision.summary}` });
+    return 'wait';
   }
 
   private async capture(): Promise<ScreenShot> {
@@ -363,7 +517,11 @@ export class DoTask {
         const button: MouseButton = use.name === 'right_click' ? 'right' : use.name === 'middle_click' ? 'middle' : 'left';
         const count = use.name === 'double_click' ? 2 : use.name === 'triple_click' ? 3 : 1;
         const a: ExecAction = { kind: 'click', button, count, modifiers: str(input['text']) };
-        if (input['coordinate'] != null) a.at = this.point(input['coordinate']);
+        if (input['coordinate'] != null) {
+          a.at = this.point(input['coordinate']);
+          const [x, y] = input['coordinate'] as [number, number];
+          this.lastClick = { x, y };
+        }
         return run(a);
       }
       case 'left_click_drag':
@@ -436,6 +594,34 @@ export function describe(use: Anthropic.ToolUseBlock): string {
   if (typeof i['repeat'] === 'number' && i['repeat'] > 1) parts.push(`x${i['repeat']}`);
   if (typeof i['duration'] === 'number') parts.push(`${i['duration']}s`);
   return parts.join(' ');
+}
+
+/** What the safety gate needs to know about an action. */
+function gateAction(use: Anthropic.ToolUseBlock, shot: ScreenShot): GateAction {
+  const i = (use.input ?? {}) as Record<string, unknown>;
+  switch (use.name) {
+    case 'left_click':
+    case 'double_click':
+    case 'triple_click': {
+      const c = i['coordinate'];
+      const ok = Array.isArray(c) && c.length === 2 && c.every((v) => typeof v === 'number');
+      const at = ok ? { x: c[0] as number, y: c[1] as number } : undefined;
+      return at && at.x >= 0 && at.y >= 0 && at.x <= shot.width && at.y <= shot.height
+        ? { kind: 'click', at, name: use.name }
+        : { kind: 'click', name: use.name };
+    }
+    case 'key':
+      return typeof i['text'] === 'string' ? { kind: 'key', text: i['text'] } : { kind: 'other' };
+    case 'type':
+      return typeof i['text'] === 'string' ? { kind: 'type', text: i['text'] } : { kind: 'other' };
+    default:
+      return { kind: 'other' };
+  }
+}
+
+function confirmSummary(use: Anthropic.ToolUseBlock): string {
+  const s = (use.input as { summary?: unknown } | null)?.summary;
+  return typeof s === 'string' && s.trim() ? s.trim().slice(0, 200) : 'I am about to take a step that needs your OK';
 }
 
 function imageBlock(img: ImageOut): Anthropic.ImageBlockParam {

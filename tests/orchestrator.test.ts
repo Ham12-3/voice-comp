@@ -398,6 +398,14 @@ class FakeAgent implements DoPort {
   hold: Promise<void> | undefined;
   onTakeover: ((why: 'mouse' | 'keyboard') => void) | undefined;
   watching = 0;
+  logged: string[] = [];
+  sent: Anthropic.MessageParam[][] = [];
+  log(kind: string, text: string) {
+    this.logged.push(`${kind}: ${text}`);
+  }
+  newTaskLogged(request: string) {
+    this.logged.push(`task: ${request}`);
+  }
   model() {
     return 'fake-do-model';
   }
@@ -407,6 +415,7 @@ class FakeAgent implements DoPort {
   newTask(shot: ScreenShot, request: string): DoTask {
     const llm: DoLlm = {
       step: async (o) => {
+        this.sent.push([...o.messages]);
         const r = this.script[this.calls++] ?? step([say('All done.')], 'end_turn');
         for (const b of r.content) if (b.type === 'text') o.onText(b.text);
         o.onBlockEnd?.();
@@ -585,5 +594,74 @@ describe('Orchestrator in Do mode', () => {
     await flush();
     expect(agent.calls).toBe(0);
     expect(tts.sentences.at(-1)).toMatch(/Screen Recording permission/);
+  });
+});
+
+describe('Orchestrator confirmations (M4)', () => {
+  const confirmUse = (summary: string) =>
+    ({ type: 'tool_use', id: `toolu_${++toolIds}`, name: 'request_confirmation', input: { summary } }) as unknown as Anthropic.ContentBlock;
+
+  async function askToSend() {
+    const ctx = setupDo();
+    ctx.stt.transcript = 'Write an email to myself saying test and send it';
+    ctx.agent.script = [
+      step([say('Draft is ready.'), confirmUse('Send the email to you with the subject Test.')]),
+      step([toolUse('left_click', { coordinate: [600, 300] })]),
+      step([say('Sent.')], 'end_turn'),
+    ];
+    ctx.o.hotkeyDown();
+    ctx.o.hotkeyUp();
+    await flush(30);
+    return ctx;
+  }
+
+  it('asks out loud and waits, with the Stop button showing', async () => {
+    const { o, tts, agent, log } = await askToSend();
+    expect(tts.sentences.at(-1)).toBe('Send the email to you with the subject Test. Shall I go ahead? Say yes, or press Enter.');
+    expect(o.doTask?.pendingConfirmation?.via).toBe('tool');
+    expect(agent.actions).toHaveLength(0);
+    expect(log.filter((l) => l.startsWith('control:')).at(-1)).toBe('control:paused');
+    expect(agent.logged).toContain('confirm: Send the email to you with the subject Test.');
+  });
+
+  it('a spoken yes carries on', async () => {
+    const { o, stt, agent, tts } = await askToSend();
+    o.audioFinished(1);
+    stt.transcript = 'Yes, send it.';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(30);
+    expect(agent.actions.map((a) => a.kind)).toEqual(['click']);
+    expect(tts.sentences.at(-1)).toBe('Sent.');
+    expect(agent.logged.some((l) => l.startsWith('approved: Send the email'))).toBe(true);
+  });
+
+  it('pressing Enter approves', async () => {
+    const { o, agent } = await askToSend();
+    o.audioFinished(1);
+    o.confirmKey();
+    await flush(30);
+    expect(agent.actions.map((a) => a.kind)).toEqual(['click']);
+    expect(o.doTask?.status).toBe('finished');
+  });
+
+  it('Enter does nothing when nothing is waiting', async () => {
+    const { o, agent } = setupDo();
+    o.confirmKey();
+    await flush();
+    expect(agent.calls).toBe(0);
+  });
+
+  it('anything but a yes declines, and Claude hears what you said', async () => {
+    const { o, stt, agent } = await askToSend();
+    o.audioFinished(1);
+    stt.transcript = 'No, change the subject to Hello first';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(30);
+    // (The fake Claude's next scripted turn clicks anyway; what matters is what it was told.)
+    const lastMsg = agent.sent[1]!.at(-1)!.content as Anthropic.ToolResultBlockParam[];
+    expect(String(lastMsg[0]?.content)).toContain('did not approve');
+    expect(String(lastMsg[0]?.content)).toContain('change the subject to Hello first');
   });
 });

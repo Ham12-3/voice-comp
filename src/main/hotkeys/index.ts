@@ -17,6 +17,8 @@ export interface HotkeyService {
   on(event: HotkeyEvent, listener: () => void): this;
   /** Any other key the user presses (Do mode's takeover check). */
   on(event: 'otherKey', listener: () => void): this;
+  /** Return or Enter on its own (approves a pending confirmation). */
+  on(event: 'enter', listener: () => void): this;
   readonly running: boolean;
   start(): void;
   stop(): void;
@@ -85,6 +87,8 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
     uIOhook.on('keydown', (e) => {
       this.detector.keyDown(e.keycode);
       if (!own.has(e.keycode)) this.emit('otherKey');
+      const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+      if (plain && (e.keycode === UiohookKey.Enter || e.keycode === UiohookKey.NumpadEnter)) this.emit('enter');
     });
     uIOhook.on('keyup', (e) => this.detector.keyUp(e.keycode));
     try {

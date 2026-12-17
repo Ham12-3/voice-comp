@@ -47,6 +47,16 @@
       <h2>API keys</h2>
       <p class="sub">Stored encrypted on this Mac. They never leave the app except to call each service.</p>
       <ul id="key-list"></ul>
+
+      <h2 id="log-heading">Action log</h2>
+      <p class="sub">Everything Do mode did and every safety check, newest first. Text only; screenshots are never saved.</p>
+      <div class="card log-card">
+        <ol id="log-list"></ol>
+        <p id="log-empty" class="note">Nothing yet. Ask Voice Buddy to do something for you.</p>
+      </div>
+      <div class="log-actions">
+        <button id="log-file-btn" type="button" class="secondary">Show log file</button>
+      </div>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

@@ -27,7 +27,7 @@ Do mode uses **Claude Sonnet 5.5** (about $0.05 to $0.15 per short task). Menu b
 | 7 | Start a task, then click the red **Stop** button. | Moving the mouse pauses it first; the click on **Stop task** ends it. |
 | 8 | Start a task, pause it (move the mouse), then say "stop". | It says "Okay, stopped." and the Stop button goes away. |
 | 9 | Ask "Where do I change my wallpaper?" | Guide mode answers and points; nothing is clicked. |
-| 10 | Ask it to "Write a message to myself in Notes saying test and delete the note". | Before deleting it stops, says what it is about to do and asks "Shall I go ahead?". It continues only if you say yes. (The full confirmation tool and risky-word check come in M4.) |
+| 10 | Ask it to "Write a message to myself in Notes saying test and delete the note". | Before deleting it stops, says what it is about to do and asks "Shall I go ahead?". It continues only if you say yes. (See M4 for the full confirmation flow.) |
 
 ## Checking the numbers
 

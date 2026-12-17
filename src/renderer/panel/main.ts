@@ -2,6 +2,7 @@
 // it updates as soon as you flip a switch in System Settings.
 
 import type { PermissionId, PermissionInfo, PermissionReport } from '../../shared/permissions';
+import { mountActionLog } from './actionLog';
 import { mountKeys } from './keys';
 import { STATUS_LABEL, actionFor, summaryText } from './view';
 
@@ -117,3 +118,11 @@ api.hotkey.onState((s) => {
 // ---------- API keys ----------
 
 void mountKeys(document.getElementById('key-list') as HTMLUListElement);
+
+// ---------- action log ----------
+
+mountActionLog(
+  document.getElementById('log-list') as HTMLOListElement,
+  document.getElementById('log-empty') as HTMLElement,
+  document.getElementById('log-file-btn') as HTMLButtonElement,
+);

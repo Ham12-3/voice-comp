@@ -35,6 +35,25 @@ export interface StreamResult {
   cacheReadTokens: number;
 }
 
+/** Do mode's own tool: Claude asks before risky steps (spec section 11). */
+export const CONFIRM_TOOL_DEF: Anthropic.Tool = {
+  name: 'request_confirmation',
+  description:
+    'Ask the user to approve a step before you take it. Required before sending, posting, deleting, buying, paying, submitting a form, accepting terms, or changing system or security settings. The app reads the summary out loud and waits for the user. The result says whether they approved and what they said.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      summary: {
+        type: 'string',
+        description: 'One short spoken sentence saying exactly what you are about to do, e.g. "Send the email to Sam with the subject Test".',
+      },
+    },
+    required: ['summary'],
+    additionalProperties: false,
+  },
+  strict: true,
+};
+
 export type ThinkingMode = 'between_tools' | 'adaptive' | 'disabled';
 
 export interface AgentStepOptions {
@@ -128,7 +147,8 @@ export class ClaudeClient {
         thinking,
         // The cache breakpoint on the system prompt covers the toolset before it.
         system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
-        tools: [{ type: 'computer_toolset_20260801' }],
+        // The tool list never changes during a task (changing it breaks the cache).
+        tools: [{ type: 'computer_toolset_20260801' }, CONFIRM_TOOL_DEF],
         messages: withCacheMarkers(opts.messages),
       },
       { signal: opts.signal },

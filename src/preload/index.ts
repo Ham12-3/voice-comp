@@ -4,6 +4,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   IPC,
+  type ActionLogEntry,
   type BuddyApi,
   type BuddyState,
   type ControlState,
@@ -44,6 +45,11 @@ const api: BuddyApi = {
   },
   app: {
     relaunch: () => ipcRenderer.invoke(IPC.appRelaunch) as Promise<void>,
+  },
+  actions: {
+    list: () => ipcRenderer.invoke(IPC.actionsList) as Promise<ActionLogEntry[]>,
+    openFile: () => ipcRenderer.invoke(IPC.actionsOpenFile) as Promise<void>,
+    onShow: (cb) => subscribeEmpty(IPC.panelShowLog, cb),
   },
   hotkey: {
     onState: (cb) => subscribe<HotkeyState>(IPC.hotkeyState, cb),

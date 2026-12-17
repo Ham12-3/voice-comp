@@ -6,8 +6,8 @@
 // continue it, unless they clearly ask for something else.
 
 export type ModeSetting = 'auto' | 'guide' | 'do';
-export type TaskState = 'none' | 'paused' | 'awaiting';
-export type Route = 'guide' | 'do' | 'continue' | 'stop';
+export type TaskState = 'none' | 'paused' | 'awaiting' | 'confirming';
+export type Route = 'guide' | 'do' | 'continue' | 'stop' | 'approve' | 'decline';
 
 const STOP = /^(?:ok(?:ay)?[, ]+)?(?:stop|cancel|abort|halt|never ?mind|forget it|that's enough|quit)\b[\s\S]{0,20}$/i;
 
@@ -36,9 +36,15 @@ const DO = [
 
 const CONTINUE = /^(?:yes|yeah|yep|sure|ok(?:ay)?|go ahead|do it|continue|carry on|keep going|resume|proceed|go on|please do|that's (?:fine|right|correct))\b/i;
 
+/** A clear yes to "Shall I go ahead?". Anything else is not a yes. */
+const YES = /^(?:(?:yes|yeah|yep|yup|sure|ok(?:ay)?|alright|all right|go ahead|do it|send it|please do|confirm(?:ed)?|approved?|correct|that's (?:fine|right|correct)|go for it|proceed)\b[\s,.!]*)+(?:please|thanks?|thank you|go ahead|do it|send it)?[\s.!]*$/i;
+
 export function routeRequest(text: string, setting: ModeSetting, task: TaskState): Route {
   const t = text.trim();
   if (task !== 'none' && STOP.test(t)) return 'stop';
+  // Waiting for a yes: only a clear yes approves; any other words decline and
+  // go to Claude, whatever the mode setting.
+  if (task === 'confirming') return YES.test(t) ? 'approve' : 'decline';
   if (setting === 'guide') return 'guide';
 
   if (task !== 'none') {

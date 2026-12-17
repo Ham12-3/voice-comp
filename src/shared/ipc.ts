@@ -11,8 +11,11 @@ export const IPC = {
   appRelaunch: 'app:relaunch',
   secretsStatus: 'secrets:status',
   secretsSet: 'secrets:set',
+  actionsList: 'actions:list',
+  actionsOpenFile: 'actions:open-file',
   // main -> panel (send)
   hotkeyState: 'hotkey:state',
+  panelShowLog: 'panel:show-log',
   // main -> overlay (send)
   overlayCursor: 'overlay:cursor',
   overlayDebug: 'overlay:debug',
@@ -32,6 +35,28 @@ export const IPC = {
   audioFinished: 'audio:finished',
   controlStop: 'control:stop',
 } as const;
+
+export type ActionLogKind =
+  | 'task'
+  | 'action'
+  | 'confirm'
+  | 'approved'
+  | 'declined'
+  | 'blocked'
+  | 'takeover'
+  | 'paused'
+  | 'stopped'
+  | 'limit'
+  | 'done'
+  | 'error';
+
+export interface ActionLogEntry {
+  ts: string;
+  /** Which task (counts up from 1 each time the app starts). */
+  task: number;
+  kind: ActionLogKind;
+  text: string;
+}
 
 /** Do mode: acting shows the border and Stop button; paused keeps the button. */
 export type ControlState = 'off' | 'acting' | 'paused';
@@ -88,6 +113,12 @@ export interface BuddyApi {
   };
   app: {
     relaunch(): Promise<void>;
+  };
+  actions: {
+    list(): Promise<ActionLogEntry[]>;
+    openFile(): Promise<void>;
+    /** The tray asked to show the action log. */
+    onShow(cb: () => void): () => void;
   };
   hotkey: {
     onState(cb: (s: HotkeyState) => void): () => void;

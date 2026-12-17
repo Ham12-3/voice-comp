@@ -241,3 +241,78 @@ kbd {
   outline: 2px solid rgba(59, 130, 246, 0.6);
   border-color: transparent;
 }
+
+/* ---------- action log ---------- */
+
+.log-card {
+  padding: 6px 0;
+}
+
+#log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+#log-list li {
+  display: grid;
+  grid-template-columns: 62px 74px 1fr;
+  gap: 8px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+#log-list li:last-child {
+  border-bottom: 0;
+}
+
+#log-list .time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#log-list .kind {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  padding-top: 2px;
+}
+
+#log-list .text {
+  overflow-wrap: anywhere;
+}
+
+#log-list .k-task .kind {
+  color: var(--blue);
+}
+#log-list .k-confirm .kind,
+#log-list .k-takeover .kind,
+#log-list .k-paused .kind,
+#log-list .k-limit .kind {
+  color: #f59e0b;
+}
+#log-list .k-blocked .kind,
+#log-list .k-declined .kind,
+#log-list .k-stopped .kind,
+#log-list .k-error .kind {
+  color: #ef4444;
+}
+#log-list .k-approved .kind,
+#log-list .k-done .kind {
+  color: #22c55e;
+}
+
+#log-card-empty,
+.log-card .note {
+  margin: 8px 14px;
+}
+
+.log-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}

@@ -16,7 +16,7 @@
 //
 // Everything it talks to is injected, so it is unit tested with fakes.
 
-import type { BuddyState, ControlState } from '../shared/ipc';
+import type { ActionLogKind, BuddyState, ControlState } from '../shared/ipc';
 import type { ChatHistory } from './agent/history';
 import type { StreamOptions, StreamResult } from './agent/claudeClient';
 import type { DoOutcome, DoStepInfo, DoTask } from './agent/doMode';
@@ -64,7 +64,9 @@ export interface DoPort {
   stopWatching(): void;
   /** A finished task takes follow-ups ("yes, send it") for this long. */
   followUpMs: number;
-  logAction?(text: string): void;
+  /** The action log (spec section 11). */
+  log?(kind: ActionLogKind, text: string): void;
+  newTaskLogged?(request: string): void;
 }
 
 export interface OrchestratorDeps {
@@ -123,6 +125,9 @@ interface Spoken {
   points: Array<{ at: Point; label: string }>;
   played: boolean;
 }
+
+/** Enter approves a pending confirmation only this soon after it was asked. */
+const CONFIRM_KEY_WINDOW_MS = 120_000;
 
 export class Orchestrator {
   private turn: Turn | undefined;
@@ -223,18 +228,7 @@ export class Orchestrator {
 
   private startTurn(pressAt: number): void {
     const tts = this.d.pickTts();
-    const t: Turn = {
-      id: this.nextId++,
-      phase: 'listening',
-      abort: new AbortController(),
-      ttsName: tts.name,
-      user: '',
-      reply: '',
-      spoken: [],
-      points: 0,
-      marks: { press: pressAt },
-    };
-    this.turn = t;
+    const t = this.newTurn(pressAt, 'listening');
     this.d.ui.clearPoints();
     this.d.ui.setState({ mode: 'listening', caption: 'Listening…', captionKind: 'user' });
     this.d.ui.micStart(t.id);
@@ -288,6 +282,22 @@ export class Orchestrator {
     this.d.llm.warm();
   }
 
+  private newTurn(pressAt: number, phase: Phase): Turn {
+    const t: Turn = {
+      id: this.nextId++,
+      phase,
+      abort: new AbortController(),
+      ttsName: this.d.pickTts().name,
+      user: '',
+      reply: '',
+      spoken: [],
+      points: 0,
+      marks: { press: pressAt },
+    };
+    this.turn = t;
+    return t;
+  }
+
   private async finalizeAndRespond(t: Turn): Promise<void> {
     let text = '';
     try {
@@ -314,7 +324,7 @@ export class Orchestrator {
     if (route === 'stop') {
       this.endTask();
       await this.sayOnly(t, 'Okay, stopped.');
-    } else if (route === 'do' || route === 'continue') {
+    } else if (route === 'do' || route === 'continue' || route === 'approve' || route === 'decline') {
       await this.runDo(t, route);
     } else {
       await this.respond(t);
@@ -326,6 +336,7 @@ export class Orchestrator {
   private taskState(): TaskState {
     const task = this.task;
     if (!task) return 'none';
+    if (task.pendingConfirmation) return 'confirming';
     if (task.status === 'paused') return 'paused';
     if (task.status === 'finished' && task.idleFor() < (this.d.agent?.followUpMs ?? 0)) return 'awaiting';
     if (task.status === 'running') return 'paused'; // being interrupted right now
@@ -344,7 +355,22 @@ export class Orchestrator {
     return true;
   }
 
-  private async runDo(t: Turn, route: 'do' | 'continue'): Promise<void> {
+  /** Enter pressed: approves a pending confirmation (spec: "say yes or press Enter"). */
+  confirmKey(): void {
+    const task = this.task;
+    const t = this.turn;
+    if (!task?.pendingConfirmation || !this.d.agent) return;
+    if (t && t.phase === 'listening') return; // you are talking
+    if (task.idleFor() > CONFIRM_KEY_WINDOW_MS) return;
+    // Still asking out loud: cut the question short.
+    if (t && t.phase !== 'done') this.stopTurn(t, 'interrupted', this.now());
+    const turn = this.newTurn(this.now(), 'responding');
+    turn.user = '(pressed Enter)';
+    this.d.ui.setState({ mode: 'thinking', caption: 'Approved.', captionKind: 'user' });
+    void this.runDo(turn, 'approve');
+  }
+
+  private async runDo(t: Turn, route: 'do' | 'continue' | 'approve' | 'decline'): Promise<void> {
     const agent = this.d.agent!;
     const { signal } = t.abort;
     t.doMode = { outcome: 'started', steps: [] };
@@ -352,7 +378,11 @@ export class Orchestrator {
     if (signal.aborted || this.turn !== t) return;
 
     let task = this.task;
-    if (route === 'continue' && task && task.status !== 'stopped') {
+    if ((route === 'approve' || route === 'decline') && task?.pendingConfirmation) {
+      const what = task.pendingConfirmation.summary;
+      task.answer(route === 'approve', t.user);
+      agent.log?.(route === 'approve' ? 'approved' : 'declined', `${what} (you said: ${t.user})`);
+    } else if (route !== 'do' && task && task.status !== 'stopped') {
       task.addUserText(t.user, shot);
     } else {
       this.endTask();
@@ -367,6 +397,7 @@ export class Orchestrator {
         return;
       }
       task = agent.newTask(shot, t.user);
+      agent.newTaskLogged?.(t.user);
       this.task = task;
     }
 
@@ -389,8 +420,12 @@ export class Orchestrator {
         },
         flush: () => speech.flush(),
         onAction: (text) => {
-          agent.logAction?.(text);
+          agent.log?.('action', text);
           if (!signal.aborted) this.d.ui.setState({ mode: 'acting' });
+        },
+        onSafety: (e) => {
+          // The voice turn logs the user's answer itself.
+          if (e.kind === 'confirm' || e.kind === 'blocked') agent.log?.(e.kind, e.text);
         },
         onStep: (info) => t.doMode?.steps.push(info),
       });
@@ -406,9 +441,16 @@ export class Orchestrator {
     }
     t.doMode.outcome = tookOver ? 'takeover' : outcome;
     speech.flush();
+    if (tookOver) agent.log?.('takeover', 'You moved the mouse or typed; paused.');
+    else if (outcome === 'error') agent.log?.('error', t.error ?? 'error');
+    else if (outcome !== 'confirm') agent.log?.(outcome, `After ${task.stepCount} steps.`);
 
     if (!signal.aborted && this.turn === t) {
       if (tookOver) speech.line('Paused, you have control. Say continue when you want me to go on.');
+      else if (outcome === 'confirm' && task.pendingConfirmation) {
+        const summary = task.pendingConfirmation.summary.replace(/[.!?]+$/, '');
+        speech.line(`${summary}. Shall I go ahead? Say yes, or press Enter.`);
+      }
       else if (outcome === 'limit') {
         if (task.exhausted) {
           this.endTask();

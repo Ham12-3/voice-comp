@@ -58,3 +58,13 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **Stop button:** bottom centre of the screen. The overlay takes clicks only while your own mouse is over the button and the agent is not moving it, so the agent's clicks always pass through. After a takeover the button stays (grey, "Stop task") until you continue or stop.
 - **Speech while acting:** each burst of narration gets its own TTS stream, played in order, so long silences between steps never time out a socket.
 - **Refusal fallbacks:** not enabled. `between_tools` is accepted only by Sonnet 5.5, so a fallback model would reject the same request; refusals are reported by voice instead.
+
+## M4 choices
+
+- **`request_confirmation` tool:** a custom tool declared next to the computer toolset from the first request, so the tool list never changes in a task (that would break the cache). `strict: true`, one `summary` field. Its result tells Claude whether you approved and quotes your words. The rest of a batch after it waits for your answer and runs on a yes; on a no each later action gets `Not executed: the user did not approve an earlier step in this turn.`
+- **Backup check (SafetyGate):** runs before every click, Return key and `type`. It reads the label under the click target from the latest screenshot with macOS Vision (via `osascript -l JavaScript`, image over stdin, never on disk); about 100 to 200 ms per click. If it can't read the screen, it falls back to the risky words in Claude's own narration for that turn. A gate question pauses the batch at that action; a yes runs it and carries on.
+- **Chromium's TextDetector was tried first:** it is not built into Electron 45, so we use Vision directly.
+- **One yes, not two:** a yes to Claude's question also lets the next risky action through (within the next two Claude turns), so you are not asked again for the Send click it just asked about.
+- **Password rule backup:** `type` is blocked when the clicked field's label (inside it, left of it on the same row, or just above it) says Password, PIN, Card number, CVV, Verification code and similar, or when the text passes the Luhn check as a card number. The error tells Claude to ask you.
+- **Approving:** only a clear yes approves; anything else declines and goes to Claude as your words. Enter approves for 2 minutes after the question.
+- **Action log:** `<userData>/logs/actions.jsonl` plus the last 500 entries in memory for the panel's Action log section (refreshed every 2 s while open). Text only.

@@ -100,6 +100,10 @@ export interface AppConfig {
     /** Longest wait or key hold, seconds (spec: cap wait at 10). */
     maxWaitS: number;
   };
+  safety: {
+    /** Give up reading a button's label after this; then Claude's own words decide. */
+    readTimeoutMs: number;
+  };
   takeover: {
     /** Mouse movement away from the agent's position that counts as you. */
     tolerancePx: number;
@@ -182,6 +186,9 @@ export const defaultConfig: AppConfig = {
     glideMs: 150,
     typeChunk: 8,
     maxWaitS: 10,
+  },
+  safety: {
+    readTimeoutMs: 1500,
   },
   takeover: {
     tolerancePx: 12,

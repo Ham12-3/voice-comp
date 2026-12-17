@@ -2,7 +2,7 @@
 // window, the hotkey and IPC. Provider choice happens here, so swapping one is
 // a config change.
 
-import { app, ipcMain, type IpcMainEvent } from 'electron';
+import { app, ipcMain, nativeImage, type IpcMainEvent } from 'electron';
 import { join } from 'node:path';
 import { IPC, type BuddyState, type HotkeyState, type TurnRef } from '../shared/ipc';
 import { ClaudeClient, describeClaudeError } from './agent/claudeClient';
@@ -10,7 +10,11 @@ import { DoTask } from './agent/doMode';
 import { DO_PROMPT } from './agent/prompts';
 import { InputExecutor } from './control/executor';
 import { createRobotDriver, SCROLL_UNITS_PER_CLICK } from './control/robotDriver';
+import { createRegionReader } from './control/regionReader';
+import { SafetyGate } from './control/safetyGate';
 import { TakeoverDetector } from './control/takeoverDetector';
+import { VisionTextReader } from './control/textReader';
+import type { ActionLog } from './actionLog';
 import { ChatHistory } from './agent/history';
 import { config } from './config';
 import { createHotkeys, type HotkeyService } from './hotkeys';
@@ -36,6 +40,7 @@ export interface Assistant {
 
 export function createAssistant(
   overlay: Overlay,
+  actionLog: ActionLog,
   onHotkeyState: (s: HotkeyState) => void,
 ): Assistant {
   const send = (channel: string, payload?: unknown) => {
@@ -80,7 +85,15 @@ export function createAssistant(
   });
   const takeover = new TakeoverDetector(executor, config.takeover);
   let watchGen = 0;
-  const actionLog = createLogger('action');
+
+  // On-device text reading for the safety check (macOS only for now).
+  const textReader = process.platform === 'darwin' ? new VisionTextReader() : undefined;
+  // A blank image is enough to load the recognition model at startup.
+  textReader?.warm(nativeImage.createFromBitmap(Buffer.alloc(64 * 32 * 4, 255), { width: 64, height: 32 }).toPNG());
+  const gate = new SafetyGate(
+    textReader ? createRegionReader(textReader, config.safety.readTimeoutMs) : undefined,
+    (msg, data) => log.warn(msg, data),
+  );
 
   const orchestrator = new Orchestrator({
     stt: new DeepgramFluxClient(() => getSecret('deepgram')),
@@ -120,6 +133,7 @@ export function createAssistant(
             },
             screen: screenService,
             exec: executor,
+            gate,
             limits: {
               maxSteps: config.do.maxSteps,
               maxMs: config.do.maxMinutes * 60_000,
@@ -144,7 +158,8 @@ export function createAssistant(
         };
       },
       stopWatching: () => takeover.stop(),
-      logAction: (text) => actionLog.info(text),
+      log: (kind, text) => actionLog.add(kind, text),
+      newTaskLogged: (request) => actionLog.newTask(request),
     },
     maxWords: config.chunker.maxWords,
     maxPoints: config.guide.maxPoints,
@@ -195,6 +210,7 @@ export function createAssistant(
   });
   hotkeys.on('escapeTwice', () => orchestrator.stopAll());
   hotkeys.on('otherKey', () => takeover.keyPressed());
+  hotkeys.on('enter', () => orchestrator.confirmKey());
   hotkeys.start();
 
   return {
