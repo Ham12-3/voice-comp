@@ -29,6 +29,11 @@ import { getSecret } from './secrets';
 import type { SpeedTestDeps } from './speed/speedTest';
 import { JsonlTimingSink } from './timings';
 import { DeepgramFluxClient } from './voice/stt/deepgram';
+import { ParakeetStt } from './voice/stt/parakeet';
+import { KokoroTts } from './voice/tts/kokoro';
+import { LocalEngines } from './voice/local/engines';
+import type { ModelStore } from './voice/local/models';
+import { activeStt, activeVoice, SttRouter, type LocalAvailability } from './voice/providers';
 import { ElevenLabsTts } from './voice/tts/elevenlabs';
 import { SystemTts } from './voice/tts/system';
 import type { TtsClient } from './voice/tts/types';
@@ -46,6 +51,8 @@ export interface Assistant {
   clearConversation(): void;
   /** Turns hands-free on or off. Returns why it could not, if it could not. */
   setHandsFree(on: boolean): string | undefined;
+  /** Load whichever on-device models are now chosen (after a settings change or download). */
+  warmLocal(): void;
   /** The providers the speed test measures; undefined where there is no key. */
   speedDeps(): Omit<SpeedTestDeps, 'progress'>;
   stop(): void;
@@ -57,7 +64,13 @@ export interface AssistantHooks {
   onHandsFreeOff?(): void;
 }
 
-export function createAssistant(overlay: Overlay, actionLog: ActionLog, hooks: AssistantHooks): Assistant {
+export function createAssistant(
+  overlay: Overlay,
+  actionLog: ActionLog,
+  hooks: AssistantHooks,
+  models: ModelStore,
+  local: LocalAvailability,
+): Assistant {
   const onHotkeyState = (s: HotkeyState) => hooks.onHotkeyState(s);
   const send = (channel: string, payload?: unknown) => {
     const wc = overlay.window?.webContents;
@@ -83,18 +96,35 @@ export function createAssistant(overlay: Overlay, actionLog: ActionLog, hooks: A
   };
 
   const claude = new ClaudeClient(() => getSecret('anthropic'));
-  const stt = new DeepgramFluxClient(() => getSecret('deepgram'));
+  // Free on-device speech (Parakeet, Kokoro), downloaded on request.
+  const engines = new LocalEngines(models);
+  const parakeet = new ParakeetStt(engines);
+  const kokoro = new KokoroTts(engines);
+  const deepgram = new DeepgramFluxClient(() => getSecret('deepgram'));
+  const stt = new SttRouter(local, parakeet, deepgram);
   const timings = new JsonlTimingSink(join(app.getPath('userData'), 'logs'));
   const elevenlabs = new ElevenLabsTts(() => getSecret('elevenlabs'));
   const systemTts = new SystemTts();
   const silentTts = new SilentTts();
   const pickTts = (): TtsClient => {
-    if (config.tts.muted) return silentTts;
-    const p = config.tts.provider;
-    if (p === 'elevenlabs') return elevenlabs;
-    if (p === 'system') return systemTts;
-    return getSecret('elevenlabs') ? elevenlabs : systemTts;
+    switch (activeVoice(local.state, Boolean(getSecret('elevenlabs')))) {
+      case 'muted':
+        return silentTts;
+      case 'kokoro':
+        return local.state.localVoice ? kokoro : systemTts;
+      case 'elevenlabs':
+        return elevenlabs;
+      default:
+        return systemTts;
+    }
   };
+  // Load the chosen on-device models in the background, so the first
+  // question doesn't wait for them (about a second each).
+  const warmLocal = () => {
+    if (activeStt(local.state, Boolean(getSecret('deepgram'))) === 'parakeet' && local.state.localStt) parakeet.warm();
+    if (activeVoice(local.state, Boolean(getSecret('elevenlabs'))) === 'kokoro' && local.state.localVoice) kokoro.prepare();
+  };
+  void local.refresh().then(warmLocal);
 
   const screenService = new ScreenService((fn) => overlay.withHidden(fn));
   const executor = new InputExecutor(createRobotDriver(), {
@@ -290,7 +320,8 @@ export function createAssistant(overlay: Overlay, actionLog: ActionLog, hooks: A
         handsFree.stop();
         return undefined;
       }
-      if (!getSecret('deepgram')) return 'Hands-free needs a Deepgram key.';
+      const problem = stt.problem();
+      if (problem) return problem;
       try {
         orchestrator.stopAll();
         handsFree.start();
@@ -299,9 +330,16 @@ export function createAssistant(overlay: Overlay, actionLog: ActionLog, hooks: A
         return err instanceof Error ? err.message : String(err);
       }
     },
+    warmLocal,
     speedDeps: () => ({
       claude,
-      ...(getSecret('deepgram') ? { stt } : {}),
+      ...(getSecret('deepgram') ? { stt: deepgram } : {}),
+      ...(local.state.localStt ? { parakeet } : {}),
+      ...(local.state.localVoice ? { kokoro } : {}),
+      active: {
+        stt: activeStt(local.state, Boolean(getSecret('deepgram'))),
+        voice: activeVoice(local.state, Boolean(getSecret('elevenlabs'))),
+      },
       ...(getSecret('elevenlabs') ? { elevenlabs } : {}),
       systemTts,
     }),

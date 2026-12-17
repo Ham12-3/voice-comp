@@ -2,6 +2,7 @@
 
 import type { PermissionId, PermissionReport } from './permissions';
 import type { SecretId, SecretStatus } from './secrets';
+import type { LocalModelsView } from './localModels';
 import type { SettingsView, UserSettings } from './settings';
 
 export const IPC = {
@@ -17,6 +18,10 @@ export const IPC = {
   historyList: 'history:list',
   historyClear: 'history:clear',
   settingsGet: 'settings:get',
+  modelsStatus: 'models:status',
+  modelsDownload: 'models:download',
+  modelsCancel: 'models:cancel',
+  modelsRemove: 'models:remove',
   settingsSet: 'settings:set',
   speedRun: 'speed:run',
   actionsOpenFile: 'actions:open-file',
@@ -27,6 +32,7 @@ export const IPC = {
   panelShowSpeed: 'panel:show-speed',
   panelShowSection: 'panel:show-section',
   settingsChanged: 'settings:changed',
+  modelsChanged: 'models:changed',
   audioPlaying: 'audio:playing',
   // main -> overlay (send)
   overlayCursor: 'overlay:cursor',
@@ -168,6 +174,15 @@ export interface BuddyApi {
     get(): Promise<SettingsView>;
     set(change: Partial<UserSettings>): Promise<SettingsView>;
     onChanged(cb: () => void): () => void;
+  };
+  /** Free on-device speech models (Parakeet, Kokoro, Silero VAD). */
+  models: {
+    status(): Promise<LocalModelsView>;
+    /** Starts downloading what is missing; progress arrives via onChanged. */
+    download(): Promise<void>;
+    cancel(): Promise<void>;
+    remove(): Promise<void>;
+    onChanged(cb: (v: LocalModelsView) => void): () => void;
   };
   /** The tray asked to show a section: 'settings' | 'history'. */
   onShowSection(cb: (section: string) => void): () => void;

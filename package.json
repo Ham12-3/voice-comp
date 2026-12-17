@@ -17,7 +17,7 @@
     "postinstall": "install-electron",
     "dist:mac": "electron-vite build && electron-builder --mac dmg",
     "dist:win": "electron-vite build && electron-builder --win nsis",
-    "dist:win-zip": "electron-vite build && electron-builder --win zip"
+    "dist:win-zip": "node scripts/fetch-win-natives.mjs && electron-vite build && electron-builder --win zip"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -32,6 +32,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
     "@jitsi/robotjs": "^0.6.24",
+    "sherpa-onnx-node": "^2.0.4",
     "uiohook-napi": "^1.5.5",
     "undici": "7.30.4",
     "ws": "^8.23.3"

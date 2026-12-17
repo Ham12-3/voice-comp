@@ -17,6 +17,9 @@ import { summarize } from './speed/stats';
 import { loadSecrets } from './secrets';
 import { SettingsStore } from './settings';
 import { SettingsViewBuilder } from './settingsView';
+import { ModelStore, TOTAL_BYTES } from './voice/local/models';
+import { LocalAvailability } from './voice/providers';
+import type { LocalModelsView } from '../shared/localModels';
 import { AppTray } from './tray';
 import { Overlay } from './windows/overlay';
 import { Panel } from './windows/panel';
@@ -45,7 +48,10 @@ async function start(): Promise<void> {
   await loadSecrets();
   const settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), config);
   await settings.load();
-  const settingsView = new SettingsViewBuilder(settings);
+  const models = new ModelStore(join(app.getPath('userData'), 'models'));
+  const local = new LocalAvailability(models);
+  await local.refresh();
+  const settingsView = new SettingsViewBuilder(settings, local);
   const actionLog = new ActionLog(join(app.getPath('userData'), 'logs'));
   const overlay = new Overlay();
   const panel = new Panel();
@@ -103,7 +109,65 @@ async function start(): Promise<void> {
         return settingsView.build();
       },
     },
+    models: {
+      status: () => modelsView(),
+      download: () => startDownload(),
+      cancel: () => downloadAbort?.abort(),
+      remove: async () => {
+        downloadAbort?.abort();
+        await models.remove();
+        await afterModelsChanged();
+      },
+    },
   });
+
+  // ---------- free on-device models ----------
+  let downloadAbort: AbortController | undefined;
+  let progress: LocalModelsView['progress'];
+  let downloadError: string | undefined;
+  const modelsView = async (): Promise<LocalModelsView> => {
+    const list = await models.status();
+    return {
+      models: list,
+      totalBytes: TOTAL_BYTES,
+      allInstalled: list.every((m) => m.installed),
+      ...(progress ? { progress } : {}),
+      ...(downloadError ? { error: downloadError } : {}),
+    };
+  };
+  const pushModels = async () => panel.send(IPC.modelsChanged, await modelsView());
+  const afterModelsChanged = async () => {
+    await local.refresh();
+    assistant?.warmLocal();
+    tray.refresh();
+    panel.send(IPC.settingsChanged);
+    await pushModels();
+  };
+  const startDownload = () => {
+    if (models.busy) return;
+    downloadAbort = new AbortController();
+    downloadError = undefined;
+    let last = 0;
+    void models
+      .download((p) => {
+        progress = p;
+        const now = Date.now();
+        if (now - last > 250 || p.phase === 'unpacking') {
+          last = now;
+          void pushModels();
+        }
+      }, downloadAbort.signal)
+      .catch((err: unknown) => {
+        downloadError = downloadAbort?.signal.aborted ? 'Download cancelled.' : err instanceof Error ? err.message : String(err);
+        log.warn('model download failed', { err: String(err) });
+      })
+      .finally(() => {
+        progress = undefined;
+        downloadAbort = undefined;
+        void afterModelsChanged();
+      });
+    void pushModels();
+  };
   const pointingTest = async () => {
     if (testing || !assistant) return;
     testing = true;
@@ -144,20 +208,33 @@ async function start(): Promise<void> {
   tray.create();
 
   let hotkeyState: HotkeyState = 'not-running';
-  assistant = createAssistant(overlay, actionLog, {
+  assistant = createAssistant(
+    overlay,
+    actionLog,
+    {
     onHotkeyState: (s) => {
       hotkeyState = s;
       panel.send(IPC.hotkeyState, s);
     },
-    // It turned itself off: save that, so the menu and panel agree.
-    onHandsFreeOff: () => settings.set({ handsFree: false }),
-  });
+      // It turned itself off: save that, so the menu and panel agree.
+      onHandsFreeOff: () => settings.set({ handsFree: false }),
+    },
+    models,
+    local,
+  );
   const hotkeys = assistant.hotkeys;
   const live = assistant;
 
   // Apply each change as it happens, and keep the menu and panel in step.
   settings.onChange((changed) => {
     if (changed.includes('hotkey')) hotkeys.setPreset(config.hotkey.preset);
+    if (changed.some((k) => k === 'sttProvider' || k === 'voiceProvider' || k === 'muted')) live.warmLocal();
+    // Hands-free listens with the provider it started with: restart it.
+    if (changed.includes('sttProvider') && config.handsFree.enabled && !changed.includes('handsFree')) {
+      live.setHandsFree(false);
+      const why = live.setHandsFree(true);
+      if (why) settings.set({ handsFree: false });
+    }
     if (changed.includes('handsFree')) {
       const why = live.setHandsFree(config.handsFree.enabled);
       if (why && config.handsFree.enabled) {

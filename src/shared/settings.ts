@@ -5,7 +5,11 @@ export interface UserSettings {
   mode: 'auto' | 'guide' | 'do';
   guideModel: string;
   doModel: string;
-  voiceProvider: 'auto' | 'elevenlabs' | 'system';
+  /** auto: the free on-device voice if downloaded, else ElevenLabs if there is a key, else built-in. */
+  voiceProvider: 'auto' | 'kokoro' | 'elevenlabs' | 'system';
+  /** auto: Parakeet if downloaded, else Deepgram. */
+  sttProvider: 'auto' | 'parakeet' | 'deepgram';
+  kokoroVoice: string;
   elevenlabsVoiceId: string;
   /** Built-in voice name; empty for the system default. */
   systemVoice: string;
@@ -21,6 +25,8 @@ const KEYS: ReadonlyArray<keyof UserSettings> = [
   'guideModel',
   'doModel',
   'voiceProvider',
+  'sttProvider',
+  'kokoroVoice',
   'elevenlabsVoiceId',
   'systemVoice',
   'muted',
@@ -58,9 +64,16 @@ export interface VoiceOption {
 export interface SettingsView {
   settings: UserSettings;
   models: VoiceOption[];
+  kokoroVoices: VoiceOption[];
   elevenlabsVoices: VoiceOption[];
   systemVoices: VoiceOption[];
   hasElevenLabsKey: boolean;
+  hasDeepgramKey: boolean;
+  /** The free on-device models are downloaded. */
+  localInstalled: boolean;
+  /** What auto actually uses right now, for the panel's labels. */
+  activeStt: 'parakeet' | 'deepgram' | 'none';
+  activeVoice: 'kokoro' | 'elevenlabs' | 'system' | 'muted';
   /** Why a voice list is empty, if it is. */
   voiceNote?: string;
 }

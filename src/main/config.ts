@@ -4,7 +4,8 @@
 
 import type { HotkeyPreset } from '../shared/settings';
 
-export type TtsProvider = 'auto' | 'elevenlabs' | 'system';
+export type TtsProvider = 'auto' | 'kokoro' | 'elevenlabs' | 'system';
+export type SttProvider = 'auto' | 'parakeet' | 'deepgram';
 export type Effort = 'low' | 'medium' | 'high';
 
 export interface AppConfig {
@@ -35,7 +36,8 @@ export interface AppConfig {
     historyTurns: number;
   };
   stt: {
-    provider: 'deepgram';
+    /** auto: Parakeet if downloaded, else Deepgram. */
+    provider: SttProvider;
     deepgram: {
       url: string;
       model: string;
@@ -60,6 +62,25 @@ export interface AppConfig {
       /** macOS `say` voice; empty means the system default. */
       voice: string;
       sampleRate: number;
+    };
+    kokoro: {
+      /** A Kokoro v1.0 English voice id, e.g. af_heart. */
+      voice: string;
+      speed: number;
+    };
+  };
+  /** Free on-device models (sherpa-onnx): Parakeet, Kokoro, Silero VAD. */
+  local: {
+    /** CPU threads per model. */
+    threads: number;
+    /** Live caption refresh while you talk. */
+    partialEveryMs: number;
+    vad: {
+      /** Speech probability needed to count as speech. */
+      threshold: number;
+      /** Hands-free: this much quiet ends your turn. */
+      endSilenceMs: number;
+      minSpeechMs: number;
     };
   };
   handsFree: {
@@ -157,7 +178,7 @@ export const defaultConfig: AppConfig = {
     historyTurns: 10,
   },
   stt: {
-    provider: 'deepgram',
+    provider: 'auto',
     deepgram: {
       url: 'wss://api.deepgram.com/v2/listen',
       model: 'flux-general-en',
@@ -178,6 +199,20 @@ export const defaultConfig: AppConfig = {
     system: {
       voice: '',
       sampleRate: 22050,
+    },
+    kokoro: {
+      voice: 'af_heart',
+      speed: 1.0,
+    },
+  },
+  local: {
+    // 4 measured fastest on the dev Mac (2 performance + 4 efficiency cores).
+    threads: 4,
+    partialEveryMs: 1000,
+    vad: {
+      threshold: 0.5,
+      endSilenceMs: 700,
+      minSpeechMs: 250,
     },
   },
   handsFree: {

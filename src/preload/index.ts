@@ -1,6 +1,7 @@
 // Preload: exposes a small, typed API on window.buddy. Renderers get no
 // direct access to Node or ipcRenderer.
 
+import type { LocalModelsView } from '../shared/localModels';
 import type { SettingsView } from '../shared/settings';
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
@@ -57,6 +58,13 @@ const api: BuddyApi = {
     get: () => ipcRenderer.invoke(IPC.settingsGet) as Promise<SettingsView>,
     set: (change) => ipcRenderer.invoke(IPC.settingsSet, change) as Promise<SettingsView>,
     onChanged: (cb) => subscribeEmpty(IPC.settingsChanged, cb),
+  },
+  models: {
+    status: () => ipcRenderer.invoke(IPC.modelsStatus) as Promise<LocalModelsView>,
+    download: () => ipcRenderer.invoke(IPC.modelsDownload) as Promise<void>,
+    cancel: () => ipcRenderer.invoke(IPC.modelsCancel) as Promise<void>,
+    remove: () => ipcRenderer.invoke(IPC.modelsRemove) as Promise<void>,
+    onChanged: (cb) => subscribe<LocalModelsView>(IPC.modelsChanged, cb),
   },
   onShowSection: (cb) => subscribe<string>(IPC.panelShowSection, cb),
   speed: {

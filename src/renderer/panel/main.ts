@@ -4,7 +4,7 @@
 import type { PermissionId, PermissionInfo, PermissionReport } from '../../shared/permissions';
 import { mountActionLog } from './actionLog';
 import { mountKeys } from './keys';
-import { mountHistory, mountSectionLinks, mountSettings } from './settings';
+import { mountHistory, mountLocalModels, mountSectionLinks, mountSettings } from './settings';
 import { mountSpeed } from './speed';
 import { STATUS_LABEL, actionFor, summaryText } from './view';
 
@@ -124,6 +124,7 @@ void mountKeys(document.getElementById('key-list') as HTMLUListElement);
 // ---------- settings and history ----------
 
 mountSettings();
+mountLocalModels();
 mountHistory();
 mountSectionLinks();
 

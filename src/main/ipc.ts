@@ -4,6 +4,7 @@
 import { app, ipcMain, shell } from 'electron';
 import type { ActionLog } from './actionLog';
 import { IPC, type HistoryEntry, type SpeedSummary } from '../shared/ipc';
+import type { LocalModelsView } from '../shared/localModels';
 import type { SettingsView } from '../shared/settings';
 import { PERMISSION_ORDER, type PermissionId } from '../shared/permissions';
 import { isSecretId } from '../shared/secrets';
@@ -27,9 +28,14 @@ export interface IpcPorts {
   speed: SpeedPort;
   history: { list(): HistoryEntry[]; clear(): void };
   settings: { get(): Promise<SettingsView>; set(change: unknown): Promise<SettingsView> };
+  models: { status(): Promise<LocalModelsView>; download(): void; cancel(): void; remove(): Promise<void> };
 }
 
-export function registerIpc({ actionLog, speed, history, settings }: IpcPorts): void {
+export function registerIpc({ actionLog, speed, history, settings, models }: IpcPorts): void {
+  ipcMain.handle(IPC.modelsStatus, () => models.status());
+  ipcMain.handle(IPC.modelsDownload, () => models.download());
+  ipcMain.handle(IPC.modelsCancel, () => models.cancel());
+  ipcMain.handle(IPC.modelsRemove, () => models.remove());
   ipcMain.handle(IPC.speedSummary, () => speed.summary());
   ipcMain.handle(IPC.speedRun, () => speed.run());
   ipcMain.handle(IPC.historyList, () => history.list());

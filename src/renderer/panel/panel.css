@@ -489,3 +489,21 @@ kbd {
 .history-card .note {
   margin: 8px 14px;
 }
+
+/* ---------- free on-device voice ---------- */
+
+.local-card {
+  margin-bottom: 12px;
+}
+
+.local-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
+.local-card progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent, #3b82f6);
+}

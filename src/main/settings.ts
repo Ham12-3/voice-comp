@@ -6,6 +6,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { AppConfig } from './config';
 import { createLogger } from './logger';
+import { KOKORO_VOICES } from '../shared/localModels';
 import { HOTKEY_PRESETS, isUserSettingsKey, type UserSettings } from '../shared/settings';
 
 const log = createLogger('settings');
@@ -17,6 +18,8 @@ export function settingsFrom(c: AppConfig): UserSettings {
     guideModel: c.llm.guideModel,
     doModel: c.do.fast ? 'claude-haiku-5-5' : 'claude-sonnet-5-5',
     voiceProvider: c.tts.provider,
+    sttProvider: c.stt.provider,
+    kokoroVoice: c.tts.kokoro.voice,
     elevenlabsVoiceId: c.tts.elevenlabs.voiceId,
     systemVoice: c.tts.system.voice,
     muted: c.tts.muted,
@@ -55,8 +58,16 @@ function applyOne(c: AppConfig, key: keyof UserSettings, v: unknown): boolean {
       c.do.fast = str === 'claude-haiku-5-5';
       return true;
     case 'voiceProvider':
-      if (str !== 'auto' && str !== 'elevenlabs' && str !== 'system') return false;
+      if (str !== 'auto' && str !== 'kokoro' && str !== 'elevenlabs' && str !== 'system') return false;
       c.tts.provider = str;
+      return true;
+    case 'sttProvider':
+      if (str !== 'auto' && str !== 'parakeet' && str !== 'deepgram') return false;
+      c.stt.provider = str;
+      return true;
+    case 'kokoroVoice':
+      if (!str || !KOKORO_VOICES.some((v) => v.id === str)) return false;
+      c.tts.kokoro.voice = str;
       return true;
     case 'elevenlabsVoiceId':
       // ElevenLabs voice ids are short alphanumeric strings.

@@ -1,7 +1,9 @@
 // Builds what the panel's Settings section shows: your choices plus the
 // models and voices to pick from. Voice lists are fetched once and cached.
 
+import { KOKORO_VOICES } from '../shared/localModels';
 import type { SettingsView, VoiceOption } from '../shared/settings';
+import { activeStt, activeVoice, type LocalAvailability } from './voice/providers';
 import { createLogger } from './logger';
 import { getSecret } from './secrets';
 import type { SettingsStore } from './settings';
@@ -19,7 +21,10 @@ export class SettingsViewBuilder {
   private elevenError: string | undefined;
   private system: Promise<VoiceOption[]> | undefined;
 
-  constructor(private readonly store: SettingsStore) {}
+  constructor(
+    private readonly store: SettingsStore,
+    private readonly local: LocalAvailability,
+  ) {}
 
   async build(): Promise<SettingsView> {
     const key = getSecret('elevenlabs');
@@ -37,12 +42,19 @@ export class SettingsViewBuilder {
     if (key && !elevenlabsVoices.some((v) => v.id === settings.elevenlabsVoiceId)) {
       elevenlabsVoices = [{ id: settings.elevenlabsVoiceId, name: 'Current voice' }, ...elevenlabsVoices];
     }
+    const local = await this.local.refresh();
+    const hasDeepgramKey = Boolean(getSecret('deepgram'));
     return {
       settings,
       models: MODELS,
+      kokoroVoices: local.localVoice ? [...KOKORO_VOICES] : [],
       elevenlabsVoices,
       systemVoices,
       hasElevenLabsKey: Boolean(key),
+      hasDeepgramKey,
+      localInstalled: local.localStt && local.localVoice,
+      activeStt: activeStt(local, hasDeepgramKey),
+      activeVoice: activeVoice(local, Boolean(key)),
       ...(note ? { voiceNote: note } : {}),
     };
   }

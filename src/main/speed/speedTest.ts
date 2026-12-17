@@ -44,6 +44,11 @@ export interface SpeedTestDeps {
   stt?: SttClient;
   elevenlabs?: ElevenLabsTts;
   systemTts?: TtsClient;
+  /** Free on-device models, when downloaded. */
+  parakeet?: SttClient;
+  kokoro?: TtsClient;
+  /** What the app uses right now, so the estimate adds up the right stages. */
+  active?: { stt: string; voice: string };
   progress(text: string): void;
 }
 
@@ -95,7 +100,13 @@ export async function runSpeedTest(d: SpeedTestDeps): Promise<SpeedReport> {
   }
   else {
     d.progress('Speech to text: streaming a test sentence to Deepgram…');
-    add(await sttLine(d.stt));
+    add(await sttLine(d.stt, 'Deepgram Flux'));
+  }
+  if (d.parakeet && (process.platform === 'darwin' || process.platform === 'win32')) {
+    d.progress('Speech to text: Parakeet on this computer…');
+    add(await sttLine(d.parakeet, 'Parakeet (on this computer)'));
+  } else if (!d.parakeet) {
+    add({ group: 'speech-to-text', label: 'Parakeet (on this computer)', runs: [], skipped: 'free models not downloaded' });
   }
 
   // ---------- Guide mode: Claude ----------
@@ -134,12 +145,24 @@ export async function runSpeedTest(d: SpeedTestDeps): Promise<SpeedReport> {
       }),
     );
   } else add({ group: 'voice', label: 'ElevenLabs', runs: [], skipped: 'no ElevenLabs key' });
+  if (d.kokoro) {
+    d.progress('Voice: Kokoro on this computer…');
+    d.kokoro.prepare?.();
+    add(await timeRuns('voice', 'Kokoro (on this computer)', REPS, () => firstAudio(d.kokoro!, sentence)));
+    add(
+      await timeRuns('voice', 'Kokoro, long first sentence split at its comma', REPS, () =>
+        firstAudio(d.kokoro!, 'Sure, open System Settings and click Wallpaper in the sidebar on the left.'),
+      ),
+    );
+  } else {
+    add({ group: 'voice', label: 'Kokoro (on this computer)', runs: [], skipped: 'free models not downloaded' });
+  }
   if (d.systemTts && (process.platform === 'darwin' || process.platform === 'win32')) {
     add(await timeRuns('voice', `${SYSTEM_VOICE} (offline fallback)`, 2, () => firstAudio(d.systemTts!, sentence)));
   }
 
   // ---------- add it up ----------
-  const stages = stagesFrom(lines, Boolean(d.elevenlabs));
+  const stages = stagesFrom(lines, d.active ?? { stt: d.parakeet ? 'parakeet' : 'deepgram', voice: d.kokoro ? 'kokoro' : d.elevenlabs ? 'elevenlabs' : 'system' });
   const { total, blockers } = estimate(stages);
   const report: SpeedReport = {
     ts: new Date().toISOString(),
@@ -156,7 +179,7 @@ export async function runSpeedTest(d: SpeedTestDeps): Promise<SpeedReport> {
 
 // ---------- the stages ----------
 
-async function sttLine(stt: SttClient): Promise<SpeedLine> {
+async function sttLine(stt: SttClient, name: string): Promise<SpeedLine> {
   const dir = await mkdtemp(join(tmpdir(), 'voice-buddy-speed-'));
   try {
     const wav = join(dir, 'q.wav');
@@ -182,9 +205,9 @@ async function sttLine(stt: SttClient): Promise<SpeedLine> {
       if (errors[0]) throw errors[0];
       runs.push(performance.now() - t0);
     }
-    return line('speech-to-text', 'Deepgram Flux: key release to final transcript', runs, `heard "${heard}"`);
+    return line('speech-to-text', `${name}: key release to final transcript`, runs, `heard "${heard}"`);
   } catch (err) {
-    return { group: 'speech-to-text', label: 'Deepgram Flux', runs: [], skipped: errText(err) };
+    return { group: 'speech-to-text', label: name, runs: [], skipped: errText(err) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -360,15 +383,20 @@ function uploadNote(bytes: number): string {
 
 // ---------- adding up ----------
 
-function stagesFrom(lines: SpeedLine[], hasElevenLabs: boolean): StageEstimate[] {
+export function stagesFrom(lines: SpeedLine[], active: { stt: string; voice: string }): StageEstimate[] {
   const pick = (group: SpeedLine['group'], startsWith: string) =>
     lines.find((l) => l.group === group && l.label.startsWith(startsWith) && l.ms !== undefined);
   const out: StageEstimate[] = [];
-  const stt = pick('speech-to-text', 'Deepgram');
-  if (stt) out.push({ key: 'releaseToFinal', ms: stt.ms!, from: 'Deepgram test' });
+  const stt = active.stt === 'parakeet' ? pick('speech-to-text', 'Parakeet') : pick('speech-to-text', 'Deepgram');
+  if (stt) out.push({ key: 'releaseToFinal', ms: stt.ms!, from: `${stt.label.split(':')[0]} test` });
   const guide = pick('guide', 'Haiku, JPEG, thinking off') ?? pick('guide', 'Haiku, PNG, thinking off');
   if (guide) out.push({ key: 'transcriptToFirstToken', ms: guide.ms!, from: guide.label.split(':')[0]! });
-  const voice = hasElevenLabs ? pick('voice', 'ElevenLabs, connection opened') : pick('voice', SYSTEM_VOICE);
+  const voice =
+    active.voice === 'kokoro'
+      ? pick('voice', 'Kokoro (on')
+      : active.voice === 'elevenlabs'
+        ? pick('voice', 'ElevenLabs, connection opened')
+        : pick('voice', SYSTEM_VOICE);
   if (voice) out.push({ key: 'sentenceToAudio', ms: voice.ms!, from: voice.label });
   const step = pick('do', 'Sonnet, JPEG') ?? pick('do', 'Sonnet, PNG');
   if (step) {

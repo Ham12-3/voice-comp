@@ -1,6 +1,7 @@
 // The Settings and History sections of the panel.
 
 import type { HistoryEntry } from '../../shared/ipc';
+import type { LocalModelsView } from '../../shared/localModels';
 import { HOTKEY_PRESETS, hotkeyName, type HotkeyPreset, type SettingsView, type UserSettings } from '../../shared/settings';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -17,11 +18,21 @@ function options(select: HTMLSelectElement, items: Array<{ value: string; label:
   select.value = value;
 }
 
-/** One select for both voice kinds: "el:<id>" or "sys:<name>". */
-function voiceValue(s: UserSettings, hasKey: boolean): string {
-  const eleven = s.voiceProvider === 'elevenlabs' || (s.voiceProvider === 'auto' && hasKey);
-  return eleven ? `el:${s.elevenlabsVoiceId}` : `sys:${s.systemVoice}`;
+/** One select for every voice kind: "ko:<id>", "el:<id>" or "sys:<name>". */
+function voiceValue(v: SettingsView): string {
+  const s = v.settings;
+  switch (v.activeVoice) {
+    case 'kokoro':
+      return `ko:${s.kokoroVoice}`;
+    case 'elevenlabs':
+      return `el:${s.elevenlabsVoiceId}`;
+    default:
+      return `sys:${s.systemVoice}`;
+  }
 }
+
+const NAMES = { parakeet: 'now: Parakeet, free', deepgram: 'now: Deepgram', none: 'needs the free models or a Deepgram key' } as const;
+const VOICE_NAMES = { kokoro: 'now: Kokoro, free', elevenlabs: 'now: ElevenLabs', system: 'now: built-in voice', muted: 'muted' } as const;
 
 export function mountSettings(): void {
   const api = window.buddy;
@@ -29,6 +40,9 @@ export function mountSettings(): void {
   const guideModel = $<HTMLSelectElement>('set-guide-model');
   const doModel = $<HTMLSelectElement>('set-do-model');
   const voice = $<HTMLSelectElement>('set-voice');
+  const sttSel = $<HTMLSelectElement>('set-stt');
+  const sttNote = $<HTMLElement>('stt-note');
+  const voiceActive = $<HTMLElement>('voice-active');
   const voiceNote = $<HTMLElement>('voice-note');
   const hotkey = $<HTMLSelectElement>('set-hotkey');
   const format = $<HTMLSelectElement>('set-format');
@@ -42,12 +56,16 @@ export function mountSettings(): void {
     const models = v.models.map((m) => ({ value: m.id, label: m.name }));
     options(guideModel, models, s.guideModel);
     options(doModel, models, s.doModel);
+    sttSel.value = s.sttProvider;
+    sttNote.textContent = NAMES[v.activeStt];
+    voiceActive.textContent = VOICE_NAMES[v.activeVoice];
     const voices = [
+      ...v.kokoroVoices.map((x) => ({ value: `ko:${x.id}`, label: `Free: ${x.name}` })),
       ...v.elevenlabsVoices.map((x) => ({ value: `el:${x.id}`, label: `ElevenLabs: ${x.name}` })),
       { value: 'sys:', label: 'Built-in: system default' },
       ...v.systemVoices.map((x) => ({ value: `sys:${x.id}`, label: `Built-in: ${x.name}` })),
     ];
-    options(voice, voices, voiceValue(s, v.hasElevenLabsKey));
+    options(voice, voices, voiceValue(v));
     voiceNote.hidden = !v.voiceNote;
     voiceNote.textContent = v.voiceNote ?? '';
     options(
@@ -76,10 +94,17 @@ export function mountSettings(): void {
   format.addEventListener('change', () => void set({ screenshotFormat: format.value as UserSettings['screenshotFormat'] }));
   handsFree.addEventListener('change', () => void set({ handsFree: handsFree.checked }));
   muted.addEventListener('change', () => void set({ muted: muted.checked }));
+  sttSel.addEventListener('change', () => void set({ sttProvider: sttSel.value as UserSettings['sttProvider'] }));
   voice.addEventListener('change', () => {
     const [kind, ...rest] = voice.value.split(':');
     const id = rest.join(':');
-    void set(kind === 'el' ? { voiceProvider: 'elevenlabs', elevenlabsVoiceId: id } : { voiceProvider: 'system', systemVoice: id });
+    void set(
+      kind === 'ko'
+        ? { voiceProvider: 'kokoro', kokoroVoice: id }
+        : kind === 'el'
+          ? { voiceProvider: 'elevenlabs', elevenlabsVoiceId: id }
+          : { voiceProvider: 'system', systemVoice: id },
+    );
   });
   api.settings.onChanged(() => void refresh());
   window.addEventListener('focus', () => void refresh());
@@ -132,4 +157,58 @@ export function mountSectionLinks(): void {
   window.buddy.onShowSection((section) => {
     $<HTMLElement>(`${section === 'history' ? 'history' : 'settings'}-heading`).scrollIntoView({ behavior: 'smooth' });
   });
+}
+
+const mb = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;
+
+/** The download card for the free on-device models. */
+export function mountLocalModels(): void {
+  const api = window.buddy;
+  const text = $<HTMLElement>('local-text');
+  const download = $<HTMLButtonElement>('local-download');
+  const cancel = $<HTMLButtonElement>('local-cancel');
+  const remove = $<HTMLButtonElement>('local-remove');
+  const bar = $<HTMLProgressElement>('local-progress');
+  const status = $<HTMLElement>('local-status');
+
+  const render = (v: LocalModelsView) => {
+    const busy = Boolean(v.progress);
+    const missing = v.models.filter((m) => !m.installed);
+    const left = missing.reduce((n, m) => n + m.bytes, 0);
+    download.hidden = busy || v.allInstalled;
+    download.textContent = missing.length === v.models.length ? `Download (${mb(v.totalBytes)})` : `Download the rest (${mb(left)})`;
+    cancel.hidden = !busy;
+    remove.hidden = busy || !v.models.some((m) => m.installed);
+    bar.hidden = !busy;
+    if (v.progress) {
+      const done = v.models.filter((m) => m.installed && m.id !== v.progress!.id).reduce((n, m) => n + m.bytes, 0);
+      bar.value = Math.min(1, (done + v.progress.received) / v.totalBytes);
+    }
+    const label = v.progress ? v.models.find((m) => m.id === v.progress!.id)?.label : undefined;
+    const lines: string[] = [];
+    if (v.progress) {
+      lines.push(
+        v.progress.phase === 'unpacking'
+          ? `Unpacking ${label}…`
+          : `Downloading ${label}: ${mb(v.progress.received)} of ${mb(v.progress.total)}`,
+      );
+    } else if (v.allInstalled) {
+      lines.push(`Installed (${mb(v.totalBytes)}). Used automatically unless you pick Deepgram or ElevenLabs below.`);
+    }
+    if (v.error) lines.push(v.error);
+    status.hidden = lines.length === 0;
+    status.textContent = lines.join(' ');
+    text.textContent = v.allInstalled
+      ? 'NVIDIA Parakeet listens and Kokoro speaks, on this computer. Only Claude is online.'
+      : 'NVIDIA Parakeet for listening and Kokoro for the voice, free and on this computer. Downloaded once from the sherpa-onnx releases on GitHub and checked before use.';
+  };
+
+  download.addEventListener('click', () => void api.models.download());
+  cancel.addEventListener('click', () => void api.models.cancel());
+  remove.addEventListener('click', () => {
+    if (confirm('Remove the free voice models? You can download them again later.')) void api.models.remove();
+  });
+  api.models.onChanged(render);
+  window.addEventListener('focus', () => void api.models.status().then(render));
+  void api.models.status().then(render);
 }

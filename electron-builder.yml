@@ -21,12 +21,20 @@ nodeGypRebuild: false
 asarUnpack:
   - node_modules/@jitsi/robotjs/**
   - node_modules/uiohook-napi/**
+  # sherpa-onnx (Parakeet, Kokoro): the addon loads its .dylib/.dll files
+  # from its own folder, so the whole package stays outside the archive.
+  - node_modules/sherpa-onnx-*/**
 
 mac:
   target:
+    # Apple silicon only: npm installs sherpa-onnx's native files for this
+    # Mac's chip, so an Intel build would lack them.
     - target: dmg
-      arch: [arm64, x64]
+      arch: [arm64]
   category: public.app-category.productivity
+  # Each build carries only its own system's sherpa-onnx files.
+  files:
+    - '!node_modules/sherpa-onnx-win-*/**'
   # Ad-hoc signature: runs on this Mac without a developer certificate.
   # Sharing the app later needs a Developer ID certificate and notarization.
   identity: '-'
@@ -37,6 +45,8 @@ mac:
     NSMicrophoneUsageDescription: Voice Buddy listens while you hold the push-to-talk keys (or all the time in hands-free mode).
 
 win:
+  files:
+    - '!node_modules/sherpa-onnx-darwin-*/**'
   target:
     - target: nsis
       arch: [x64]

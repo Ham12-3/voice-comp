@@ -45,6 +45,21 @@
       </div>
 
       <h2 id="settings-heading">Settings</h2>
+      <div class="card settings-card local-card">
+        <div class="row">
+          <span>
+            Free voice on this computer
+            <small id="local-text">NVIDIA Parakeet for listening and Kokoro for the voice. Nothing you say is sent to a speech service.</small>
+          </span>
+          <span class="local-actions">
+            <button id="local-download" type="button">Download</button>
+            <button id="local-cancel" type="button" class="secondary" hidden>Cancel</button>
+            <button id="local-remove" type="button" class="secondary" hidden>Remove</button>
+          </span>
+        </div>
+        <progress id="local-progress" max="1" value="0" hidden></progress>
+        <p id="local-status" class="note" hidden></p>
+      </div>
       <div class="card settings-card">
         <label class="row">
           <span>Mode</span>
@@ -63,7 +78,15 @@
           <select id="set-do-model"></select>
         </label>
         <label class="row">
-          <span>Voice</span>
+          <span>Listening <small id="stt-note"></small></span>
+          <select id="set-stt">
+            <option value="auto">Auto (free one if downloaded)</option>
+            <option value="parakeet">Parakeet (free, on this computer)</option>
+            <option value="deepgram">Deepgram (online, needs a key)</option>
+          </select>
+        </label>
+        <label class="row">
+          <span>Voice <small id="voice-active"></small></span>
           <select id="set-voice"></select>
         </label>
         <p id="voice-note" class="note" hidden></p>
@@ -81,7 +104,7 @@
         <label class="row check">
           <span>
             Hands-free
-            <small>Listens all the time and answers when you stop talking. Everything near the mic goes to Deepgram while it is on; it turns off after 10 quiet minutes.</small>
+            <small>Listens all the time and answers when you stop talking. With Parakeet it all stays on this computer; with Deepgram, everything near the mic is sent to Deepgram. Turns off after 10 quiet minutes.</small>
           </span>
           <input type="checkbox" id="set-hands-free" />
         </label>
