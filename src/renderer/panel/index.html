@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <title>Voice Buddy</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="logo" aria-hidden="true"></div>
+        <div>
+          <h1>Voice Buddy setup</h1>
+          <p class="sub">The buddy needs these permissions to hear you, see your screen and help.</p>
+        </div>
+      </header>
+
+      <ul id="perm-list" aria-live="polite"></ul>
+
+      <section id="restart-note" hidden>
+        <p>macOS applies Screen Recording only after the app restarts.</p>
+        <button id="restart-btn" type="button">Restart Voice Buddy</button>
+      </section>
+
+      <footer>
+        <span id="summary"></span>
+        <button id="recheck-btn" type="button" class="secondary">Re-check</button>
+      </footer>
+
+      <p id="dev-note" class="note" hidden>
+        Running in development: macOS lists this app as "Electron" in System Settings.
+      </p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
