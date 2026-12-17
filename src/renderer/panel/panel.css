@@ -395,3 +395,97 @@ kbd {
   max-height: 320px;
   overflow-y: auto;
 }
+
+/* ---------- settings ---------- */
+
+.settings-card {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-card .row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-card .row > span {
+  flex: 1;
+}
+
+.settings-card small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.settings-card select {
+  width: 250px;
+  padding: 5px 8px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.settings-card input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.settings-card .note {
+  margin: -4px 0 0;
+}
+
+/* ---------- history ---------- */
+
+.history-card {
+  padding: 6px 0;
+}
+
+#history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+#history-list li {
+  display: block;
+  margin: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+#history-list li:last-child {
+  border-bottom: 0;
+}
+
+#history-list .meta {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+#history-list .you {
+  font-weight: 600;
+}
+
+#history-list .said {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.history-card .note {
+  margin: 8px 14px;
+}

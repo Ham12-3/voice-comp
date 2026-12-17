@@ -1,10 +1,12 @@
 // Preload: exposes a small, typed API on window.buddy. Renderers get no
 // direct access to Node or ipcRenderer.
 
+import type { SettingsView } from '../shared/settings';
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   IPC,
   type ActionLogEntry,
+  type HistoryEntry,
   type SpeedSummary,
   type BuddyApi,
   type BuddyState,
@@ -47,6 +49,16 @@ const api: BuddyApi = {
   app: {
     relaunch: () => ipcRenderer.invoke(IPC.appRelaunch) as Promise<void>,
   },
+  history: {
+    list: () => ipcRenderer.invoke(IPC.historyList) as Promise<HistoryEntry[]>,
+    clear: () => ipcRenderer.invoke(IPC.historyClear) as Promise<void>,
+  },
+  settings: {
+    get: () => ipcRenderer.invoke(IPC.settingsGet) as Promise<SettingsView>,
+    set: (change) => ipcRenderer.invoke(IPC.settingsSet, change) as Promise<SettingsView>,
+    onChanged: (cb) => subscribeEmpty(IPC.settingsChanged, cb),
+  },
+  onShowSection: (cb) => subscribe<string>(IPC.panelShowSection, cb),
   speed: {
     summary: () => ipcRenderer.invoke(IPC.speedSummary) as Promise<SpeedSummary>,
     run: () => ipcRenderer.invoke(IPC.speedRun) as Promise<void>,
@@ -82,6 +94,7 @@ const api: BuddyApi = {
     onStop: (cb) => subscribeEmpty(IPC.audioStop, cb),
     reportStarted: (t) => ipcRenderer.send(IPC.audioStarted, t),
     reportFinished: (t) => ipcRenderer.send(IPC.audioFinished, t),
+    reportPlaying: (playing) => ipcRenderer.send(IPC.audioPlaying, playing === true),
   },
 };
 

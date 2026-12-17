@@ -15,6 +15,8 @@ import { describeReport, runPointingTest } from './screen/calibration';
 import { runSpeedTest } from './speed/speedTest';
 import { summarize } from './speed/stats';
 import { loadSecrets } from './secrets';
+import { SettingsStore } from './settings';
+import { SettingsViewBuilder } from './settingsView';
 import { AppTray } from './tray';
 import { Overlay } from './windows/overlay';
 import { Panel } from './windows/panel';
@@ -41,6 +43,9 @@ async function start(): Promise<void> {
   });
 
   await loadSecrets();
+  const settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), config);
+  await settings.load();
+  const settingsView = new SettingsViewBuilder(settings);
   const actionLog = new ActionLog(join(app.getPath('userData'), 'logs'));
   const overlay = new Overlay();
   const panel = new Panel();
@@ -59,7 +64,7 @@ async function start(): Promise<void> {
       cancelId: 1,
       message: 'Run the speed test?',
       detail:
-        'It takes about a minute and uses your keys: about 24 small Claude calls (9 on Sonnet), a few seconds of Deepgram audio and a few hundred ElevenLabs characters. Roughly 5 to 10 cents in all. Test audio comes from the macOS voice; nothing is recorded.',
+        'It takes about a minute and uses your keys: about 24 small Claude calls (9 on Sonnet), a few seconds of Deepgram audio and a few hundred ElevenLabs characters. Roughly 5 to 10 cents in all. Test audio comes from the built-in voice; nothing is recorded.',
     });
     if (response !== 0) return;
     testing = true;
@@ -78,12 +83,26 @@ async function start(): Promise<void> {
     }
   };
 
-  registerIpc(actionLog, {
-    summary: async () => {
-      const s = summarize(assistant ? await assistant.timings.recent() : []);
-      return lastSpeedTest ? { ...s, lastTest: lastSpeedTest } : s;
+  registerIpc({
+    actionLog,
+    speed: {
+      summary: async () => {
+        const s = summarize(assistant ? await assistant.timings.recent() : []);
+        return lastSpeedTest ? { ...s, lastTest: lastSpeedTest } : s;
+      },
+      run: () => speedTest(),
     },
-    run: () => speedTest(),
+    history: {
+      list: () => assistant?.conversation.list() ?? [],
+      clear: () => assistant?.clearConversation(),
+    },
+    settings: {
+      get: () => settingsView.build(),
+      set: (change) => {
+        settings.set(change);
+        return settingsView.build();
+      },
+    },
   });
   const pointingTest = async () => {
     if (testing || !assistant) return;
@@ -109,23 +128,15 @@ async function start(): Promise<void> {
       overlay.setDebug(on);
     },
     openPermissions: () => void panel.show(),
+    openSettings: () => void panel.show().then(() => panel.send(IPC.panelShowSection, 'settings')),
+    openHistory: () => void panel.show().then(() => panel.send(IPC.panelShowSection, 'history')),
     openActionLog: () =>
       void panel.show().then(() => panel.send(IPC.panelShowLog)),
     runPointingTest: () => void pointingTest(),
     runSpeedTest: () => void speedTest(),
     openSpeed: () => void panel.show().then(() => panel.send(IPC.panelShowSpeed)),
-    getMode: () => config.mode.setting,
-    setMode: (mode) => {
-      config.mode.setting = mode;
-    },
-    isJpeg: () => config.screen.format === 'jpeg',
-    setJpeg: (on) => {
-      config.screen.format = on ? 'jpeg' : 'png';
-    },
-    isFastDo: () => config.do.fast,
-    setFastDo: (on) => {
-      config.do.fast = on;
-    },
+    settings: () => settings.get(),
+    set: (change) => settings.set(change),
   });
 
   await overlay.create();
@@ -133,11 +144,35 @@ async function start(): Promise<void> {
   tray.create();
 
   let hotkeyState: HotkeyState = 'not-running';
-  assistant = createAssistant(overlay, actionLog, (s) => {
-    hotkeyState = s;
-    panel.send(IPC.hotkeyState, s);
+  assistant = createAssistant(overlay, actionLog, {
+    onHotkeyState: (s) => {
+      hotkeyState = s;
+      panel.send(IPC.hotkeyState, s);
+    },
+    // It turned itself off: save that, so the menu and panel agree.
+    onHandsFreeOff: () => settings.set({ handsFree: false }),
   });
   const hotkeys = assistant.hotkeys;
+  const live = assistant;
+
+  // Apply each change as it happens, and keep the menu and panel in step.
+  settings.onChange((changed) => {
+    if (changed.includes('hotkey')) hotkeys.setPreset(config.hotkey.preset);
+    if (changed.includes('handsFree')) {
+      const why = live.setHandsFree(config.handsFree.enabled);
+      if (why && config.handsFree.enabled) {
+        settings.set({ handsFree: false });
+        void dialog.showMessageBox({ type: 'warning', message: 'Hands-free is off', detail: why });
+      }
+    }
+    tray.refresh();
+    panel.send(IPC.settingsChanged);
+  });
+  if (config.handsFree.enabled) {
+    // Saved as on: start it once the hotkey hook and mic are ready.
+    const why = live.setHandsFree(true);
+    if (why) settings.set({ handsFree: false });
+  }
   hotkeyState = hotkeys.running ? 'idle' : 'not-running';
   panel.onLoad(() => panel.send(IPC.hotkeyState, hotkeys.running ? hotkeyState : 'not-running'));
 

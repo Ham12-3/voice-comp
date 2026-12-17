@@ -13,7 +13,7 @@ function setup(minHoldMs = 150) {
   const events: HotkeyEvent[] = [];
   const d = new PushToTalkDetector(
     {
-      codes: { ctrl: [CTRL, CTRL_R], alt: [ALT], escape: ESC, ignorable: [SHIFT] },
+      codes: { first: [CTRL, CTRL_R], second: [ALT], escape: ESC, ignorable: [SHIFT] },
       minHoldMs,
       escapeTwiceWindowMs: 1000,
       now: () => now,
@@ -121,5 +121,24 @@ describe('PushToTalkDetector', () => {
     d.reset();
     expect(events).toEqual(['down', 'cancel']);
     expect(d.isActive).toBe(false);
+  });
+});
+
+describe('PushToTalkDetector with other keys (M6)', () => {
+  it('works with any two modifiers, e.g. Option + Shift', () => {
+    const OPT = 56;
+    const SHIFT_L = 42;
+    const events: string[] = [];
+    let now = 0;
+    const d = new PushToTalkDetector(
+      { codes: { first: [OPT], second: [SHIFT_L], escape: 1, ignorable: [] }, minHoldMs: 100, escapeTwiceWindowMs: 1000, now: () => now },
+      (e) => events.push(e),
+    );
+    d.keyDown(OPT);
+    d.keyDown(SHIFT_L);
+    expect(events).toEqual(['down']);
+    now += 500;
+    d.keyUp(SHIFT_L);
+    expect(events).toEqual(['down', 'up']);
   });
 });

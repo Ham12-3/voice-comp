@@ -14,12 +14,16 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
-    "postinstall": "install-electron"
+    "postinstall": "install-electron",
+    "dist:mac": "electron-vite build && electron-builder --mac dmg",
+    "dist:win": "electron-vite build && electron-builder --win nsis",
+    "dist:win-zip": "electron-vite build && electron-builder --win zip"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/ws": "^8.18.2",
     "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
@@ -31,5 +35,6 @@
     "uiohook-napi": "^1.5.5",
     "undici": "7.30.4",
     "ws": "^8.23.3"
-  }
+  },
+  "author": "Voice Buddy"
 }

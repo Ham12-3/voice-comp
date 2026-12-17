@@ -1,7 +1,8 @@
 // Pure push-to-talk logic, fed with raw key events. No native code here, so
 // it is unit tested.
 //
-// Push to talk = hold Control and Option/Alt together (either side).
+// Push to talk = hold two modifier keys together (either side), Control and
+// Option/Alt by default; the panel offers other pairs.
 // - 'down'   both are held
 // - 'up'     one is released after a hold of at least minHoldMs
 // - 'cancel' released too soon, or another key was pressed during the hold
@@ -11,8 +12,9 @@
 export type HotkeyEvent = 'down' | 'up' | 'cancel' | 'escapeTwice';
 
 export interface KeyCodes {
-  ctrl: readonly number[];
-  alt: readonly number[];
+  /** Either key code of the first modifier (left or right). */
+  first: readonly number[];
+  second: readonly number[];
   escape: number;
   /** Other modifiers that may be held without cancelling (shift, meta). */
   ignorable: readonly number[];
@@ -68,7 +70,7 @@ export class PushToTalkDetector {
       return;
     }
 
-    if (this.ctrlHeld() && this.altHeld() && this.onlyPttKeysHeld()) {
+    if (this.firstHeld() && this.secondHeld() && this.onlyPttKeysHeld()) {
       this.active = true;
       this.cancelled = false;
       this.downAt = this.now();
@@ -79,7 +81,7 @@ export class PushToTalkDetector {
   keyUp(code: number): void {
     this.held.delete(code);
     if (!this.active) return;
-    if (this.ctrlHeld() && this.altHeld()) return;
+    if (this.firstHeld() && this.secondHeld()) return;
 
     this.active = false;
     if (this.cancelled) return;
@@ -99,15 +101,15 @@ export class PushToTalkDetector {
   }
 
   private isPttKey(code: number): boolean {
-    return this.opts.codes.ctrl.includes(code) || this.opts.codes.alt.includes(code);
+    return this.opts.codes.first.includes(code) || this.opts.codes.second.includes(code);
   }
 
-  private ctrlHeld(): boolean {
-    return this.opts.codes.ctrl.some((c) => this.held.has(c));
+  private firstHeld(): boolean {
+    return this.opts.codes.first.some((c) => this.held.has(c));
   }
 
-  private altHeld(): boolean {
-    return this.opts.codes.alt.some((c) => this.held.has(c));
+  private secondHeld(): boolean {
+    return this.opts.codes.second.some((c) => this.held.has(c));
   }
 
   private onlyPttKeysHeld(): boolean {

@@ -9,6 +9,8 @@ const LEAD_S = 0.03;
 export interface PlaybackCallbacks {
   onStarted(turnId: number): void;
   onFinished(turnId: number): void;
+  /** Sound started or stopped coming out (hands-free ignores the mic meanwhile). */
+  onPlaying?(playing: boolean): void;
 }
 
 export class PcmPlayer {
@@ -38,9 +40,11 @@ export class PcmPlayer {
     src.start(this.nextTime);
     this.nextTime += buffer.duration;
 
+    if (this.sources.size === 0) this.cb.onPlaying?.(true);
     this.sources.add(src);
     src.onended = () => {
       this.sources.delete(src);
+      if (this.sources.size === 0) this.cb.onPlaying?.(false);
       this.maybeFinished();
     };
 
@@ -62,6 +66,7 @@ export class PcmPlayer {
   }
 
   stop(): void {
+    if (this.sources.size > 0) this.cb.onPlaying?.(false);
     for (const src of this.sources) {
       src.onended = null;
       try {

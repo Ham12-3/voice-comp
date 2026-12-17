@@ -13,8 +13,12 @@ import { createRobotDriver, SCROLL_UNITS_PER_CLICK } from './control/robotDriver
 import { createRegionReader } from './control/regionReader';
 import { SafetyGate } from './control/safetyGate';
 import { TakeoverDetector } from './control/takeoverDetector';
-import { VisionTextReader } from './control/textReader';
+import { VisionTextReader, type TextReader } from './control/textReader';
+import { WindowsTextReader } from './control/windowsTextReader';
 import type { ActionLog } from './actionLog';
+import { ConversationLog } from './conversationLog';
+import { HandsFree } from './voice/handsFree';
+import { SilentTts } from './voice/tts/silent';
 import { ChatHistory } from './agent/history';
 import { config } from './config';
 import { createHotkeys, type HotkeyService } from './hotkeys';
@@ -37,16 +41,24 @@ export interface Assistant {
   claude: ClaudeClient;
   hotkeys: HotkeyService;
   timings: JsonlTimingSink;
+  conversation: ConversationLog;
+  /** Forget the conversation: the History list and what Claude is sent. */
+  clearConversation(): void;
+  /** Turns hands-free on or off. Returns why it could not, if it could not. */
+  setHandsFree(on: boolean): string | undefined;
   /** The providers the speed test measures; undefined where there is no key. */
   speedDeps(): Omit<SpeedTestDeps, 'progress'>;
   stop(): void;
 }
 
-export function createAssistant(
-  overlay: Overlay,
-  actionLog: ActionLog,
-  onHotkeyState: (s: HotkeyState) => void,
-): Assistant {
+export interface AssistantHooks {
+  onHotkeyState(s: HotkeyState): void;
+  /** Hands-free turned itself off (quiet too long, or Deepgram failed). */
+  onHandsFreeOff?(): void;
+}
+
+export function createAssistant(overlay: Overlay, actionLog: ActionLog, hooks: AssistantHooks): Assistant {
+  const onHotkeyState = (s: HotkeyState) => hooks.onHotkeyState(s);
   const send = (channel: string, payload?: unknown) => {
     const wc = overlay.window?.webContents;
     if (wc && !wc.isDestroyed()) wc.send(channel, payload);
@@ -75,7 +87,9 @@ export function createAssistant(
   const timings = new JsonlTimingSink(join(app.getPath('userData'), 'logs'));
   const elevenlabs = new ElevenLabsTts(() => getSecret('elevenlabs'));
   const systemTts = new SystemTts();
+  const silentTts = new SilentTts();
   const pickTts = (): TtsClient => {
+    if (config.tts.muted) return silentTts;
     const p = config.tts.provider;
     if (p === 'elevenlabs') return elevenlabs;
     if (p === 'system') return systemTts;
@@ -92,26 +106,44 @@ export function createAssistant(
   const takeover = new TakeoverDetector(executor, config.takeover);
   let watchGen = 0;
 
-  // On-device text reading for the safety check (macOS only for now).
-  const textReader = process.platform === 'darwin' ? new VisionTextReader() : undefined;
-  // A blank image is enough to load the recognition model at startup.
-  textReader?.warm(nativeImage.createFromBitmap(Buffer.alloc(64 * 32 * 4, 255), { width: 64, height: 32 }).toPNG());
+  // On-device text reading for the safety check: Vision on macOS, the
+  // built-in OCR engine on Windows.
+  let textReader: TextReader | undefined;
+  let stopTextReader = () => undefined as void;
+  if (process.platform === 'darwin') {
+    const vision = new VisionTextReader();
+    // A blank image is enough to load the recognition model at startup.
+    vision.warm(nativeImage.createFromBitmap(Buffer.alloc(64 * 32 * 4, 255), { width: 64, height: 32 }).toPNG());
+    textReader = vision;
+  } else if (process.platform === 'win32') {
+    const winOcr = new WindowsTextReader();
+    winOcr.warm();
+    textReader = winOcr;
+    stopTextReader = () => winOcr.stop();
+  }
   const gate = new SafetyGate(
     textReader ? createRegionReader(textReader, config.safety.readTimeoutMs) : undefined,
     (msg, data) => log.warn(msg, data),
   );
 
+  const chatHistory = new ChatHistory(config.llm.historyTurns);
+  const conversation = new ConversationLog();
+
   const orchestrator = new Orchestrator({
     stt,
     pickTts,
     llm: {
-      model: config.llm.guideModel,
+      // A getter: the model can change in settings while the app runs.
+      get model() {
+        return config.llm.guideModel;
+      },
       warm: () => claude.warm(),
       stream: (opts) => claude.stream(opts),
       describeError: describeClaudeError,
     },
     ui,
-    history: new ChatHistory(config.llm.historyTurns),
+    history: chatHistory,
+    onTurnLogged: (entry) => conversation.add(entry),
     timings,
     screen: screenService,
     agent: {
@@ -176,13 +208,35 @@ export function createAssistant(
   // Only the overlay may send audio events.
   const fromOverlay = (e: IpcMainEvent) => e.sender === overlay.window?.webContents;
 
+  // Hands-free: the mic stays on and Deepgram finds where you start and stop.
+  const handsFree = new HandsFree({
+    stt,
+    target: orchestrator,
+    micStart: () => ui.micStart(0),
+    micStop: () => ui.micStop(),
+    notice: (text) => ui.setState({ mode: 'idle', caption: text, captionKind: 'notice' }),
+    onAutoOff: (reason) => {
+      log.info('hands-free turned itself off', { reason });
+      hooks.onHandsFreeOff?.();
+    },
+    idleOffMs: config.handsFree.idleOffMinutes * 60_000,
+    echoTailMs: config.handsFree.echoTailMs,
+    log: (msg, data) => log.info(msg, data),
+  });
+
   const onFrame = (e: IpcMainEvent, pcm: unknown) => {
     if (!fromOverlay(e)) return;
-    if (pcm instanceof ArrayBuffer) orchestrator.micFrame(Buffer.from(pcm));
-    else if (ArrayBuffer.isView(pcm)) {
-      orchestrator.micFrame(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-    }
+    let buf: Buffer | undefined;
+    if (pcm instanceof ArrayBuffer) buf = Buffer.from(pcm);
+    else if (ArrayBuffer.isView(pcm)) buf = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    if (!buf) return;
+    if (handsFree.active) handsFree.push(buf);
+    else orchestrator.micFrame(buf);
   };
+  const onPlaying = (e: IpcMainEvent, playing: unknown) => {
+    if (fromOverlay(e)) handsFree.setPlaying(playing === true);
+  };
+  ipcMain.on(IPC.audioPlaying, onPlaying);
   const onMicError = (e: IpcMainEvent, message: unknown) => {
     if (fromOverlay(e)) orchestrator.micError(String(message).slice(0, 200));
   };
@@ -202,17 +256,19 @@ export function createAssistant(
   ipcMain.on(IPC.controlStop, onStop);
 
   const hotkeys = createHotkeys();
+  // In hands-free mode the hotkey only interrupts; your voice starts turns.
   hotkeys.on('down', () => {
     onHotkeyState('pressed');
-    orchestrator.hotkeyDown();
+    if (handsFree.active) orchestrator.interrupt();
+    else orchestrator.hotkeyDown();
   });
   hotkeys.on('up', () => {
     onHotkeyState('idle');
-    orchestrator.hotkeyUp();
+    if (!handsFree.active) orchestrator.hotkeyUp();
   });
   hotkeys.on('cancel', () => {
     onHotkeyState('idle');
-    orchestrator.hotkeyCancel();
+    if (!handsFree.active) orchestrator.hotkeyCancel();
   });
   hotkeys.on('escapeTwice', () => orchestrator.stopAll());
   hotkeys.on('otherKey', () => takeover.keyPressed());
@@ -224,6 +280,25 @@ export function createAssistant(
     claude,
     hotkeys,
     timings,
+    conversation,
+    clearConversation: () => {
+      conversation.clear();
+      chatHistory.clear();
+    },
+    setHandsFree: (on) => {
+      if (!on) {
+        handsFree.stop();
+        return undefined;
+      }
+      if (!getSecret('deepgram')) return 'Hands-free needs a Deepgram key.';
+      try {
+        orchestrator.stopAll();
+        handsFree.start();
+        return undefined;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    },
     speedDeps: () => ({
       claude,
       ...(getSecret('deepgram') ? { stt } : {}),
@@ -231,6 +306,9 @@ export function createAssistant(
       systemTts,
     }),
     stop: () => {
+      handsFree.stop();
+      stopTextReader();
+      ipcMain.off(IPC.audioPlaying, onPlaying);
       hotkeys.stop();
       ipcMain.off(IPC.micFrame, onFrame);
       ipcMain.off(IPC.micError, onMicError);

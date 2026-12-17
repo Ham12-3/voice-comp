@@ -3,7 +3,8 @@
 
 import { app, ipcMain, shell } from 'electron';
 import type { ActionLog } from './actionLog';
-import { IPC, type SpeedSummary } from '../shared/ipc';
+import { IPC, type HistoryEntry, type SpeedSummary } from '../shared/ipc';
+import type { SettingsView } from '../shared/settings';
 import { PERMISSION_ORDER, type PermissionId } from '../shared/permissions';
 import { isSecretId } from '../shared/secrets';
 import { getPermissionReport, openPermissionSettings, requestPermission } from './permissions';
@@ -21,9 +22,21 @@ export interface SpeedPort {
   run(): Promise<void>;
 }
 
-export function registerIpc(actionLog: ActionLog, speed: SpeedPort): void {
+export interface IpcPorts {
+  actionLog: ActionLog;
+  speed: SpeedPort;
+  history: { list(): HistoryEntry[]; clear(): void };
+  settings: { get(): Promise<SettingsView>; set(change: unknown): Promise<SettingsView> };
+}
+
+export function registerIpc({ actionLog, speed, history, settings }: IpcPorts): void {
   ipcMain.handle(IPC.speedSummary, () => speed.summary());
   ipcMain.handle(IPC.speedRun, () => speed.run());
+  ipcMain.handle(IPC.historyList, () => history.list());
+  ipcMain.handle(IPC.historyClear, () => history.clear());
+  ipcMain.handle(IPC.settingsGet, () => settings.get());
+  // The store validates every field; anything unknown is ignored.
+  ipcMain.handle(IPC.settingsSet, (_e, change: unknown) => settings.set(change));
   ipcMain.handle(IPC.actionsList, () => actionLog.recent(200));
   ipcMain.handle(IPC.actionsOpenFile, async () => {
     // Show the file in Finder rather than opening it in some app.

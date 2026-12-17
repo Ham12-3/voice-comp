@@ -2,6 +2,8 @@
 // config change. Persistence of user choices arrives with the settings panel
 // work in later milestones.
 
+import type { HotkeyPreset } from '../shared/settings';
+
 export type TtsProvider = 'auto' | 'elevenlabs' | 'system';
 export type Effort = 'low' | 'medium' | 'high';
 
@@ -13,6 +15,8 @@ export interface AppConfig {
     debugBorder: boolean;
   };
   hotkey: {
+    /** The two modifier keys held to talk (panel: Push to talk keys). */
+    preset: HotkeyPreset;
     /** Ignore a press shorter than this (accidental taps). */
     minHoldMs: number;
     /** Two Escape presses within this window stop everything. */
@@ -42,6 +46,8 @@ export interface AppConfig {
   };
   tts: {
     provider: TtsProvider;
+    /** Captions only: no voice. */
+    muted: boolean;
     elevenlabs: {
       voiceId: string;
       modelId: string;
@@ -55,6 +61,18 @@ export interface AppConfig {
       voice: string;
       sampleRate: number;
     };
+  };
+  handsFree: {
+    /** Listen all the time and answer when you stop talking (no hotkey). */
+    enabled: boolean;
+    /** Turn hands-free off after this long with nothing said. */
+    idleOffMinutes: number;
+    /** Flux end-of-turn confidence, 0.5 to 0.9 (higher waits longer). */
+    eotThreshold: number;
+    /** Flux: end the turn after this much silence regardless, ms. */
+    eotTimeoutMs: number;
+    /** Ignore the microphone for this long after the buddy stops talking. */
+    echoTailMs: number;
   };
   chunker: {
     /** Split a long sentence after about this many words. */
@@ -127,6 +145,7 @@ export const defaultConfig: AppConfig = {
     debugBorder: false,
   },
   hotkey: {
+    preset: 'ctrl+alt',
     minHoldMs: 150,
     escapeTwiceWindowMs: 1000,
   },
@@ -148,6 +167,7 @@ export const defaultConfig: AppConfig = {
   },
   tts: {
     provider: 'auto',
+    muted: false,
     elevenlabs: {
       // "Rachel", a long-standing premade voice. Change it in config.
       voiceId: '21m00Tcm4TlvDq8ikWAM',
@@ -159,6 +179,13 @@ export const defaultConfig: AppConfig = {
       voice: '',
       sampleRate: 22050,
     },
+  },
+  handsFree: {
+    enabled: false,
+    idleOffMinutes: 10,
+    eotThreshold: 0.75,
+    eotTimeoutMs: 3000,
+    echoTailMs: 400,
   },
   chunker: {
     maxWords: 12,

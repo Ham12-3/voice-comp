@@ -5,7 +5,7 @@
 //
 // It costs a little: about 24 small Claude calls (9 on Sonnet), a few
 // seconds of Deepgram audio and a few hundred ElevenLabs characters. Test
-// audio is made with the macOS voice; nothing of yours is recorded or sent.
+// audio is made with the built-in voice; nothing of yours is recorded or sent.
 
 import type Anthropic from '@anthropic-ai/sdk';
 import { app } from 'electron';
@@ -23,10 +23,13 @@ import { renderCalibrationPage } from '../screen/calibration';
 import { buildCalibrationPage, questionFor, type CalibrationTarget } from '../screen/calibrationPage';
 import { SentenceChunker } from '../voice/sentenceChunker';
 import type { SttClient } from '../voice/stt/types';
+import { renderSpeech } from '../voice/tts/system';
 import { parseWav } from '../voice/tts/wav';
 import type { ElevenLabsTts } from '../voice/tts/elevenlabs';
 import type { TtsClient } from '../voice/tts/types';
 import { BUDGET, BUDGET_LABEL, estimate, median, type StageEstimate } from './stats';
+
+const SYSTEM_VOICE = process.platform === 'win32' ? 'Windows voice' : 'macOS voice';
 
 const log = createLogger('speed-test');
 const WIDTH = 1280;
@@ -87,7 +90,9 @@ export async function runSpeedTest(d: SpeedTestDeps): Promise<SpeedReport> {
 
   // ---------- speech to text ----------
   if (!d.stt) add({ group: 'speech-to-text', label: 'Deepgram Flux', runs: [], skipped: 'no Deepgram key' });
-  else if (process.platform !== 'darwin') add({ group: 'speech-to-text', label: 'Deepgram Flux', runs: [], skipped: 'test audio needs macOS' });
+  else if (process.platform !== 'darwin' && process.platform !== 'win32') {
+    add({ group: 'speech-to-text', label: 'Deepgram Flux', runs: [], skipped: 'test audio needs macOS or Windows' });
+  }
   else {
     d.progress('Speech to text: streaming a test sentence to Deepgram…');
     add(await sttLine(d.stt));
@@ -129,8 +134,8 @@ export async function runSpeedTest(d: SpeedTestDeps): Promise<SpeedReport> {
       }),
     );
   } else add({ group: 'voice', label: 'ElevenLabs', runs: [], skipped: 'no ElevenLabs key' });
-  if (d.systemTts && process.platform === 'darwin') {
-    add(await timeRuns('voice', 'macOS voice (offline fallback)', 2, () => firstAudio(d.systemTts!, sentence)));
+  if (d.systemTts && (process.platform === 'darwin' || process.platform === 'win32')) {
+    add(await timeRuns('voice', `${SYSTEM_VOICE} (offline fallback)`, 2, () => firstAudio(d.systemTts!, sentence)));
   }
 
   // ---------- add it up ----------
@@ -155,8 +160,10 @@ async function sttLine(stt: SttClient): Promise<SpeedLine> {
   const dir = await mkdtemp(join(tmpdir(), 'voice-buddy-speed-'));
   try {
     const wav = join(dir, 'q.wav');
-    await run('/usr/bin/say', ['--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, '--', 'What is twelve times nine?']);
-    const { pcm, sampleRate } = parseWav(await readFile(wav));
+    // Always the default voice, so results compare between runs.
+    const made = await renderSpeech('What is twelve times nine?', wav, { sampleRate: 16000, voice: '' }, new AbortController().signal);
+    if (!made) throw new Error('could not make test audio');
+    const { pcm, sampleRate } = parseWav(made);
     if (sampleRate !== 16000) throw new Error(`test audio is ${sampleRate} Hz`);
     // Half a second of silence after speech, like letting go of the key.
     const audio = Buffer.concat([pcm, Buffer.alloc(16000)]);
@@ -361,7 +368,7 @@ function stagesFrom(lines: SpeedLine[], hasElevenLabs: boolean): StageEstimate[]
   if (stt) out.push({ key: 'releaseToFinal', ms: stt.ms!, from: 'Deepgram test' });
   const guide = pick('guide', 'Haiku, JPEG, thinking off') ?? pick('guide', 'Haiku, PNG, thinking off');
   if (guide) out.push({ key: 'transcriptToFirstToken', ms: guide.ms!, from: guide.label.split(':')[0]! });
-  const voice = hasElevenLabs ? pick('voice', 'ElevenLabs, connection opened') : pick('voice', 'macOS voice');
+  const voice = hasElevenLabs ? pick('voice', 'ElevenLabs, connection opened') : pick('voice', SYSTEM_VOICE);
   if (voice) out.push({ key: 'sentenceToAudio', ms: voice.ms!, from: voice.label });
   const step = pick('do', 'Sonnet, JPEG') ?? pick('do', 'Sonnet, PNG');
   if (step) {

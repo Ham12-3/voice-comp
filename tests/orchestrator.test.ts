@@ -11,7 +11,7 @@ import type { ScreenPort, ScreenShot } from '../src/main/screen/types';
 import type { TimingRecord } from '../src/main/timings';
 import type { SttCallbacks, SttClient, SttSession } from '../src/main/voice/stt/types';
 import type { SpeakOptions, TtsClient } from '../src/main/voice/tts/types';
-import type { BuddyState } from '../src/shared/ipc';
+import type { BuddyState, HistoryEntry } from '../src/shared/ipc';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const flush = async (n = 10) => {
@@ -111,6 +111,7 @@ function setup(withScreen = false, agent?: DoPort) {
   const states: BuddyState[] = [];
   const log: string[] = [];
   const timings: TimingRecord[] = [];
+  const logged: HistoryEntry[] = [];
   const ui: UiPort = {
     setState: (s) => states.push(s),
     micStart: (id) => log.push(`micStart:${id}`),
@@ -134,9 +135,10 @@ function setup(withScreen = false, agent?: DoPort) {
     ...(withScreen ? { screen } : {}),
     ...(agent ? { agent } : {}),
     maxWords: 12,
+    onTurnLogged: (e) => logged.push(e),
     now: () => (now += 10),
   });
-  return { o, stt, tts, llm, states, log, timings, history, screen };
+  return { o, stt, tts, llm, states, log, timings, history, screen, logged };
 }
 
 describe('Orchestrator', () => {
@@ -663,5 +665,88 @@ describe('Orchestrator confirmations (M4)', () => {
     const lastMsg = agent.sent[1]!.at(-1)!.content as Anthropic.ToolResultBlockParam[];
     expect(String(lastMsg[0]?.content)).toContain('did not approve');
     expect(String(lastMsg[0]?.content)).toContain('change the subject to Hello first');
+  });
+});
+
+describe('Orchestrator history and hands-free (M6)', () => {
+  /** A hands-free turn's words, as the listener hands them over. */
+  const voiceSession = (words: string) => {
+    let resolve: (t: string) => void = () => undefined;
+    const done = new Promise<string>((r) => (resolve = r));
+    const session: SttSession = { pushAudio: () => undefined, finish: () => done, cancel: () => resolve('') };
+    return { start: (_cb: SttCallbacks) => session, end: () => resolve(words) };
+  };
+
+  it('logs each finished turn for the History section', async () => {
+    const { o, logged } = setup();
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    o.audioStarted(1);
+    o.audioFinished(1);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({ user: 'What is 12 times 9?', reply: '12 times 9 is 108. Anything else?', outcome: 'ok' });
+  });
+
+  it('logs only what was said when interrupted, and nothing for a tap', async () => {
+    const { o, logged } = setup();
+    o.hotkeyDown();
+    o.hotkeyCancel();
+    expect(logged).toHaveLength(0);
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    o.audioStarted(2);
+    o.hotkeyDown(); // barge in
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.outcome).toBe('interrupted');
+    expect(logged[0]?.reply).toBe('12 times 9 is 108. Anything else? …');
+  });
+
+  it('a voice-started turn answers without touching the microphone', async () => {
+    const { o, llm, log } = setup();
+    const v = voiceSession('What time is it?');
+    o.voiceStart(v.start);
+    expect(o.mode).toBe('listening');
+    v.end();
+    o.voiceEnd();
+    await flush();
+    expect(llm.calls[0]?.user).toBe('What time is it?');
+    expect(log.filter((l) => l.startsWith('mic'))).toEqual([]);
+  });
+
+  it('starting to talk interrupts the answer and starts a new turn', async () => {
+    const { o, log } = setup();
+    const first = voiceSession('Tell me a story');
+    o.voiceStart(first.start);
+    first.end();
+    o.voiceEnd();
+    await flush();
+    o.audioStarted(1);
+    const second = voiceSession('Stop, something else');
+    o.voiceStart(second.start);
+    expect(log).toContain('stopAudio');
+    expect(o.mode).toBe('listening');
+  });
+
+  it('interrupt() stops speaking and waits for your voice', async () => {
+    const { o, log } = setup();
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    o.audioStarted(1);
+    o.interrupt();
+    expect(log).toContain('stopAudio');
+    expect(o.mode).toBe('idle');
+  });
+
+  it('noise (no words) cancels the voice turn quietly', async () => {
+    const { o, llm, timings } = setup();
+    const v = voiceSession('');
+    o.voiceStart(v.start);
+    o.voiceCancel();
+    await flush();
+    expect(llm.calls).toHaveLength(0);
+    expect(timings[0]?.outcome).toBe('cancelled');
   });
 });

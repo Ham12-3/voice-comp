@@ -179,6 +179,7 @@ api.mic.onStop(() => mic.stop());
 const player = new PcmPlayer({
   onStarted: (turnId) => api.audio.reportStarted({ turnId }),
   onFinished: (turnId) => api.audio.reportFinished({ turnId }),
+  onPlaying: (playing) => api.audio.reportPlaying(playing),
 });
 api.audio.onPlay((c) => player.play(c.turnId, c.sampleRate, c.pcm));
 api.audio.onEndOfStream((t) => player.end(t.turnId));

@@ -1,6 +1,7 @@
 // Menu bar (macOS) / system tray (Windows) icon and menu.
 
 import { Menu, Tray, app, nativeImage, type NativeImage } from 'electron';
+import { hotkeyName, type UserSettings } from '../shared/settings';
 
 export interface TrayActions {
   isOverlayVisible(): boolean;
@@ -8,16 +9,14 @@ export interface TrayActions {
   isDebugBorderOn(): boolean;
   setDebugBorder(on: boolean): void;
   openPermissions(): void;
+  openSettings(): void;
   openActionLog(): void;
+  openHistory(): void;
   runPointingTest(): void;
   runSpeedTest(): void;
-  isJpeg(): boolean;
-  setJpeg(on: boolean): void;
   openSpeed(): void;
-  getMode(): 'auto' | 'guide' | 'do';
-  setMode(mode: 'auto' | 'guide' | 'do'): void;
-  isFastDo(): boolean;
-  setFastDo(on: boolean): void;
+  settings(): UserSettings;
+  set(change: Partial<UserSettings>): void;
 }
 
 export class AppTray {
@@ -35,8 +34,10 @@ export class AppTray {
   refresh(): void {
     if (!this.tray) return;
     const a = this.actions;
+    const s = a.settings();
+    const talk = hotkeyName(s.hotkey, process.platform);
     const menu = Menu.buildFromTemplate([
-      { label: 'Voice Buddy: idle', enabled: false },
+      { label: s.handsFree ? 'Voice Buddy: listening (hands-free)' : `Voice Buddy: hold ${talk} to talk`, enabled: false },
       { type: 'separator' },
       { label: 'Mode', enabled: false },
       ...(
@@ -48,29 +49,33 @@ export class AppTray {
       ).map(([mode, label]) => ({
         label,
         type: 'radio' as const,
-        checked: a.getMode() === mode,
-        click: () => {
-          a.setMode(mode);
-          this.refresh();
-        },
+        checked: s.mode === mode,
+        click: () => a.set({ mode }),
       })),
+      { type: 'separator' },
+      {
+        label: 'Hands-free (no hotkey)',
+        type: 'checkbox',
+        checked: s.handsFree,
+        click: (item) => a.set({ handsFree: item.checked }),
+      },
+      {
+        label: 'Mute voice (captions only)',
+        type: 'checkbox',
+        checked: s.muted,
+        click: (item) => a.set({ muted: item.checked }),
+      },
       {
         label: 'Fast Do mode (Haiku, less accurate)',
         type: 'checkbox',
-        checked: a.isFastDo(),
-        click: (item) => {
-          a.setFastDo(item.checked);
-          this.refresh();
-        },
+        checked: s.doModel === 'claude-haiku-5-5',
+        click: (item) => a.set({ doModel: item.checked ? 'claude-haiku-5-5' : 'claude-sonnet-5-5' }),
       },
       {
         label: 'Smaller screenshots (JPEG, faster upload)',
         type: 'checkbox',
-        checked: a.isJpeg(),
-        click: (item) => {
-          a.setJpeg(item.checked);
-          this.refresh();
-        },
+        checked: s.screenshotFormat === 'jpeg',
+        click: (item) => a.set({ screenshotFormat: item.checked ? 'jpeg' : 'png' }),
       },
       { type: 'separator' },
       {
@@ -91,8 +96,11 @@ export class AppTray {
           this.refresh();
         },
       },
-      { label: 'Permissions and keys…', click: () => a.openPermissions() },
+      { type: 'separator' },
+      { label: 'Settings…', click: () => a.openSettings() },
+      { label: 'History…', click: () => a.openHistory() },
       { label: 'Action log…', click: () => a.openActionLog() },
+      { label: 'Permissions and keys…', click: () => a.openPermissions() },
       {
         label: 'Developer',
         submenu: [

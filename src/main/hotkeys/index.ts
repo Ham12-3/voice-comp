@@ -9,7 +9,8 @@ import { EventEmitter } from 'node:events';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { config } from '../config';
 import { createLogger } from '../logger';
-import { PushToTalkDetector, type HotkeyEvent } from './detector';
+import { HOTKEY_PRESETS, type HotkeyPreset, type Modifier } from '../../shared/settings';
+import { PushToTalkDetector, type HotkeyEvent, type KeyCodes } from './detector';
 
 const log = createLogger('hotkeys');
 
@@ -20,6 +21,8 @@ export interface HotkeyService {
   /** Return or Enter on its own (approves a pending confirmation). */
   on(event: 'enter', listener: () => void): this;
   readonly running: boolean;
+  /** Change the push-to-talk keys; takes effect at once. */
+  setPreset(preset: HotkeyPreset): void;
   start(): void;
   stop(): void;
 }
@@ -27,22 +30,25 @@ export interface HotkeyService {
 class UiohookHotkeys extends EventEmitter implements HotkeyService {
   private started = false;
   private waitTimer: NodeJS.Timeout | undefined;
-  private readonly detector = new PushToTalkDetector(
-    {
-      codes: {
-        ctrl: [UiohookKey.Ctrl, UiohookKey.CtrlRight],
-        alt: [UiohookKey.Alt, UiohookKey.AltRight],
-        escape: UiohookKey.Escape,
-        ignorable: [UiohookKey.Shift, UiohookKey.ShiftRight],
+  private detector = this.makeDetector(config.hotkey.preset);
+  private own = ownKeys(config.hotkey.preset);
+
+  setPreset(preset: HotkeyPreset): void {
+    this.detector.reset();
+    this.detector = this.makeDetector(preset);
+    this.own = ownKeys(preset);
+    log.info(`push to talk is now ${preset}`);
+  }
+
+  private makeDetector(preset: HotkeyPreset): PushToTalkDetector {
+    return new PushToTalkDetector(
+      { codes: codesFor(preset), minHoldMs: config.hotkey.minHoldMs, escapeTwiceWindowMs: config.hotkey.escapeTwiceWindowMs },
+      (e) => {
+        log.debug(e);
+        this.emit(e);
       },
-      minHoldMs: config.hotkey.minHoldMs,
-      escapeTwiceWindowMs: config.hotkey.escapeTwiceWindowMs,
-    },
-    (e) => {
-      log.debug(e);
-      this.emit(e);
-    },
-  );
+    );
+  }
 
   get running(): boolean {
     return this.started;
@@ -77,16 +83,9 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
   }
 
   private startHook(): void {
-    const own = new Set<number>([
-      UiohookKey.Ctrl,
-      UiohookKey.CtrlRight,
-      UiohookKey.Alt,
-      UiohookKey.AltRight,
-      UiohookKey.Escape,
-    ]);
     uIOhook.on('keydown', (e) => {
       this.detector.keyDown(e.keycode);
-      if (!own.has(e.keycode)) this.emit('otherKey');
+      if (!this.own.has(e.keycode)) this.emit('otherKey');
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
       if (plain && (e.keycode === UiohookKey.Enter || e.keycode === UiohookKey.NumpadEnter)) this.emit('enter');
     });
@@ -94,7 +93,7 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
     try {
       uIOhook.start();
       this.started = true;
-      log.info('hotkey hook started (hold Control+Option to talk)');
+      log.info(`hotkey hook started (hold ${config.hotkey.preset} to talk)`);
     } catch (err) {
       log.error('hotkey hook failed to start', { err: String(err) });
     }
@@ -103,4 +102,28 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
 
 export function createHotkeys(): HotkeyService {
   return new UiohookHotkeys();
+}
+
+const MODIFIER_CODES: Record<Modifier, number[]> = {
+  ctrl: [UiohookKey.Ctrl, UiohookKey.CtrlRight],
+  alt: [UiohookKey.Alt, UiohookKey.AltRight],
+  shift: [UiohookKey.Shift, UiohookKey.ShiftRight],
+  meta: [UiohookKey.Meta, UiohookKey.MetaRight],
+};
+
+function codesFor(preset: HotkeyPreset): KeyCodes {
+  const [a, b] = HOTKEY_PRESETS[preset].keys;
+  return {
+    first: MODIFIER_CODES[a],
+    second: MODIFIER_CODES[b],
+    escape: UiohookKey.Escape,
+    // Shift may be held too, unless it is one of the keys.
+    ignorable: a === 'shift' || b === 'shift' ? [] : MODIFIER_CODES.shift,
+  };
+}
+
+/** Keys that are part of push to talk or stop, not "the user typed". */
+function ownKeys(preset: HotkeyPreset): Set<number> {
+  const [a, b] = HOTKEY_PRESETS[preset].keys;
+  return new Set([...MODIFIER_CODES[a], ...MODIFIER_CODES[b], UiohookKey.Escape]);
 }

@@ -2,6 +2,7 @@
 
 import type { PermissionId, PermissionReport } from './permissions';
 import type { SecretId, SecretStatus } from './secrets';
+import type { SettingsView, UserSettings } from './settings';
 
 export const IPC = {
   // panel -> main (invoke)
@@ -13,6 +14,10 @@ export const IPC = {
   secretsSet: 'secrets:set',
   actionsList: 'actions:list',
   speedSummary: 'speed:summary',
+  historyList: 'history:list',
+  historyClear: 'history:clear',
+  settingsGet: 'settings:get',
+  settingsSet: 'settings:set',
   speedRun: 'speed:run',
   actionsOpenFile: 'actions:open-file',
   // main -> panel (send)
@@ -20,6 +25,9 @@ export const IPC = {
   panelShowLog: 'panel:show-log',
   speedProgress: 'speed:progress',
   panelShowSpeed: 'panel:show-speed',
+  panelShowSection: 'panel:show-section',
+  settingsChanged: 'settings:changed',
+  audioPlaying: 'audio:playing',
   // main -> overlay (send)
   overlayCursor: 'overlay:cursor',
   overlayDebug: 'overlay:debug',
@@ -39,6 +47,14 @@ export const IPC = {
   audioFinished: 'audio:finished',
   controlStop: 'control:stop',
 } as const;
+
+export interface HistoryEntry {
+  ts: string;
+  mode: 'guide' | 'chat' | 'do';
+  outcome: string;
+  user: string;
+  reply: string;
+}
 
 /** Latency of one interaction, in ms, by spec section 10 stage. */
 export interface SpeedMs {
@@ -143,6 +159,18 @@ export interface BuddyApi {
   app: {
     relaunch(): Promise<void>;
   };
+  history: {
+    list(): Promise<HistoryEntry[]>;
+    /** Clears the list and what the buddy remembers of the conversation. */
+    clear(): Promise<void>;
+  };
+  settings: {
+    get(): Promise<SettingsView>;
+    set(change: Partial<UserSettings>): Promise<SettingsView>;
+    onChanged(cb: () => void): () => void;
+  };
+  /** The tray asked to show a section: 'settings' | 'history'. */
+  onShowSection(cb: (section: string) => void): () => void;
   speed: {
     summary(): Promise<SpeedSummary>;
     /** Asks for confirmation in main, then runs the speed test. */
@@ -184,5 +212,7 @@ export interface BuddyApi {
     onStop(cb: () => void): () => void;
     reportStarted(t: TurnRef): void;
     reportFinished(t: TurnRef): void;
+    /** Audio started or stopped coming out of the speakers (hands-free echo guard). */
+    reportPlaying(playing: boolean): void;
   };
 }

@@ -38,15 +38,75 @@
       <h2>Push to talk</h2>
       <div class="card hotkey-card">
         <div>
-          <div class="name">Hold <kbd>Control</kbd> + <kbd>Option</kbd> and talk</div>
+          <div class="name" id="hotkey-name">Hold <kbd>Control</kbd> + <kbd>Option</kbd> and talk</div>
           <div class="why" id="hotkey-help">Release to send. Press Escape twice to stop it.</div>
         </div>
         <span id="hotkey-badge" class="badge missing">Not tested</span>
       </div>
 
+      <h2 id="settings-heading">Settings</h2>
+      <div class="card settings-card">
+        <label class="row">
+          <span>Mode</span>
+          <select id="set-mode">
+            <option value="auto">Auto (from what you say)</option>
+            <option value="guide">Guide: point, never click</option>
+            <option value="do">Do: take control</option>
+          </select>
+        </label>
+        <label class="row">
+          <span>Guide mode model</span>
+          <select id="set-guide-model"></select>
+        </label>
+        <label class="row">
+          <span>Do mode model</span>
+          <select id="set-do-model"></select>
+        </label>
+        <label class="row">
+          <span>Voice</span>
+          <select id="set-voice"></select>
+        </label>
+        <p id="voice-note" class="note" hidden></p>
+        <label class="row">
+          <span>Push to talk keys</span>
+          <select id="set-hotkey"></select>
+        </label>
+        <label class="row">
+          <span>Screenshots</span>
+          <select id="set-format">
+            <option value="png">PNG (sharpest)</option>
+            <option value="jpeg">JPEG (smaller, faster upload)</option>
+          </select>
+        </label>
+        <label class="row check">
+          <span>
+            Hands-free
+            <small>Listens all the time and answers when you stop talking. Everything near the mic goes to Deepgram while it is on; it turns off after 10 quiet minutes.</small>
+          </span>
+          <input type="checkbox" id="set-hands-free" />
+        </label>
+        <label class="row check">
+          <span>
+            Mute voice
+            <small>Captions only.</small>
+          </span>
+          <input type="checkbox" id="set-muted" />
+        </label>
+      </div>
+
       <h2>API keys</h2>
       <p class="sub">Stored encrypted on this Mac. They never leave the app except to call each service.</p>
       <ul id="key-list"></ul>
+
+      <h2 id="history-heading">History</h2>
+      <p class="sub">What you asked and what it said, newest first. Kept in memory only, never saved.</p>
+      <div class="card history-card">
+        <ol id="history-list"></ol>
+        <p id="history-empty" class="note">Nothing yet.</p>
+      </div>
+      <div class="log-actions">
+        <button id="history-clear-btn" type="button" class="secondary">Clear and forget</button>
+      </div>
 
       <h2 id="speed-heading">Speed</h2>
       <p class="sub">Your last 20 questions against the speed targets, newest first. Green is on target.</p>
@@ -65,7 +125,7 @@
           </thead>
           <tbody></tbody>
         </table>
-        <p id="speed-empty" class="note">No questions yet. Hold Control + Option and ask something.</p>
+        <p id="speed-empty" class="note">No questions yet. Ask the buddy something.</p>
       </div>
       <div class="log-actions">
         <span id="speed-progress" class="note"></span>

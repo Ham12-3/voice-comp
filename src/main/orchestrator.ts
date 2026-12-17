@@ -16,7 +16,7 @@
 //
 // Everything it talks to is injected, so it is unit tested with fakes.
 
-import type { ActionLogKind, BuddyState, ControlState } from '../shared/ipc';
+import type { ActionLogKind, BuddyState, ControlState, HistoryEntry } from '../shared/ipc';
 import type { ChatHistory } from './agent/history';
 import type { StreamOptions, StreamResult } from './agent/claudeClient';
 import type { DoOutcome, DoStepInfo, DoTask } from './agent/doMode';
@@ -29,7 +29,7 @@ import type { TimingKey, TimingRecord, TimingSink } from './timings';
 import { AsyncQueue } from './util/asyncQueue';
 import { SentenceChunker } from './voice/sentenceChunker';
 import { toSpeech } from './voice/speechText';
-import type { SttClient, SttSession } from './voice/stt/types';
+import type { SttCallbacks, SttClient, SttSession } from './voice/stt/types';
 import type { PcmOut, TtsClient } from './voice/tts/types';
 
 export interface LlmPort {
@@ -83,6 +83,8 @@ export interface OrchestratorDeps {
   maxWords: number;
   maxPoints?: number;
   captureTimeoutMs?: number;
+  /** Every finished turn, for the History section (in memory only). */
+  onTurnLogged?(entry: HistoryEntry): void;
   now?: () => number;
   log?: (msg: string, data?: unknown) => void;
 }
@@ -92,6 +94,8 @@ type Phase = 'listening' | 'finalizing' | 'responding' | 'done';
 interface Turn {
   id: number;
   phase: Phase;
+  /** Started by your voice (hands-free): the mic stays on afterwards. */
+  handsFree?: boolean;
   abort: AbortController;
   stt?: SttSession;
   shot?: Promise<ScreenShot | undefined>;
@@ -167,7 +171,7 @@ export class Orchestrator {
     if (!t || t.phase !== 'listening') return;
     t.marks.release = this.now();
     t.phase = 'finalizing';
-    this.d.ui.micStop();
+    if (!t.handsFree) this.d.ui.micStop();
     this.d.ui.setState({ mode: 'thinking' });
     void this.finalizeAndRespond(t);
   }
@@ -178,6 +182,42 @@ export class Orchestrator {
     if (!t || t.phase !== 'listening') return;
     this.stopTurn(t, 'cancelled');
     this.d.ui.setState({ mode: 'idle' });
+  }
+
+  // ---------- hands-free (voice starts and ends the turn) ----------
+
+  /**
+   * You started talking. Like pressing the hotkey: screenshot now, and
+   * anything in progress is interrupted. The session gives this turn's words.
+   */
+  voiceStart(startStt: (cb: SttCallbacks) => SttSession): void {
+    const at = this.now();
+    const current = this.turn;
+    if (current && current.phase !== 'done') {
+      if (current.phase === 'listening') return;
+      this.task?.pause('interrupt');
+      this.stopTurn(current, 'interrupted', at);
+    }
+    this.startTurn(at, startStt);
+  }
+
+  /** You stopped talking: like releasing the hotkey. */
+  voiceEnd(): void {
+    this.hotkeyUp();
+  }
+
+  /** Noise, not words: drop the turn quietly. */
+  voiceCancel(): void {
+    this.hotkeyCancel();
+  }
+
+  /** Hands-free: the hotkey interrupts whatever is happening. */
+  interrupt(): void {
+    const t = this.turn;
+    if (!t || t.phase === 'done' || t.phase === 'listening') return;
+    this.task?.pause('interrupt');
+    this.stopTurn(t, 'interrupted', this.now());
+    this.d.ui.setState({ mode: 'idle', caption: 'Okay, listening.', captionKind: 'notice' });
   }
 
   /** Escape twice or the Stop button: stop everything, Do task included. */
@@ -226,12 +266,13 @@ export class Orchestrator {
 
   // ---------- turn lifecycle ----------
 
-  private startTurn(pressAt: number): void {
+  private startTurn(pressAt: number, startStt?: (cb: SttCallbacks) => SttSession): void {
     const tts = this.d.pickTts();
     const t = this.newTurn(pressAt, 'listening');
+    if (startStt) t.handsFree = true;
     this.d.ui.clearPoints();
     this.d.ui.setState({ mode: 'listening', caption: 'Listening…', captionKind: 'user' });
-    this.d.ui.micStart(t.id);
+    if (!t.handsFree) this.d.ui.micStart(t.id);
 
     // Screenshot now, while the user talks, so it is ready on release.
     if (this.d.screen?.available()) {
@@ -256,7 +297,7 @@ export class Orchestrator {
     }
 
     try {
-      t.stt = this.d.stt.start({
+      t.stt = (startStt ?? ((cb: SttCallbacks) => this.d.stt.start(cb)))({
         onPartial: (text) => {
           if (this.turn !== t || t.phase === 'done') return;
           t.user = text;
@@ -695,7 +736,7 @@ export class Orchestrator {
     t.abort.abort();
     t.stt?.cancel();
     this.d.ui.stopAudio();
-    if (wasListening) this.d.ui.micStop();
+    if (wasListening && !t.handsFree) this.d.ui.micStop();
     const stopAt = this.now();
     if (outcome === 'interrupted' && t.user) {
       // Keep only what was actually spoken.
@@ -756,6 +797,16 @@ export class Orchestrator {
     if (t.points) record.points = t.points;
     if (t.error) record.error = t.error;
     this.d.timings.write(record);
+    if (t.user && outcome !== 'cancelled' && outcome !== 'empty') {
+      const said = t.spoken.join(' ');
+      this.d.onTurnLogged?.({
+        ts: record.ts,
+        mode: record.mode,
+        outcome,
+        user: t.user,
+        reply: outcome === 'interrupted' ? (said ? `${said} …` : '(interrupted)') : toSpeech(t.reply) || said,
+      });
+    }
   }
 
   private notice(text: string): void {

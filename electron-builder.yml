@@ -1,0 +1,51 @@
+# Packaging for macOS (.dmg) and Windows (.exe installer).
+# Build with: npm run dist:mac (on a Mac), npm run dist:win (on Windows, makes
+# an installer) or npm run dist:win-zip (on a Mac too: a zip, no installer;
+# the installer tool only runs on Intel Macs or with Rosetta).
+appId: dev.voicebuddy.app
+productName: Voice Buddy
+copyright: Personal use
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+
+# robotjs and uiohook-napi ship ready-made N-API binaries for every OS
+# (prebuilds/), so nothing is compiled and Windows builds work from a Mac.
+npmRebuild: false
+nodeGypRebuild: false
+asarUnpack:
+  - node_modules/@jitsi/robotjs/**
+  - node_modules/uiohook-napi/**
+
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  category: public.app-category.productivity
+  # Ad-hoc signature: runs on this Mac without a developer certificate.
+  # Sharing the app later needs a Developer ID certificate and notarization.
+  identity: '-'
+  hardenedRuntime: false
+  extendInfo:
+    # Menu bar app: no Dock icon.
+    LSUIElement: true
+    NSMicrophoneUsageDescription: Voice Buddy listens while you hold the push-to-talk keys (or all the time in hands-free mode).
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  runAfterFinish: true

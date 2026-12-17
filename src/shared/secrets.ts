@@ -17,7 +17,7 @@ export const SECRET_LABELS: Record<SecretId, { label: string; hint: string }> = 
   deepgram: { label: 'Deepgram', hint: 'Speech-to-text (Flux).' },
   elevenlabs: {
     label: 'ElevenLabs',
-    hint: 'Voice. Without it the buddy uses the built-in macOS voice.',
+    hint: 'Voice. Without it the buddy uses the computer’s built-in voice.',
   },
 };
 
