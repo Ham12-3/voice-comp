@@ -1,7 +1,8 @@
 // System prompts. Kept stable byte-for-byte so prompt caching works: anything
 // that changes per question (screenshot size, pointer) goes in the user message.
 
-import type { ScreenShot } from '../screen/types';
+import { describeScreens, screenPositions } from '../screen/screens';
+import type { ScreenInfo, ScreenShot } from '../screen/types';
 
 /** Used when there is no screenshot (no Screen Recording permission, or capture failed). */
 export const VOICE_CHAT_PROMPT = `You are Voice Buddy, a friendly assistant that lives next to the user's cursor on their computer. The user talks to you by holding a hotkey, and your words are spoken out loud.
@@ -30,6 +31,7 @@ x and y are pixel coordinates in the screenshot at the centre of the thing, with
 - Use at most three points, in the order you mention them.
 - Only point at things you can actually see in this screenshot. Never guess a position.
 - If the question is not about the screen, do not point.
+- When you get more than one screenshot, they are the user's screens, labelled Screen 1, Screen 2 and so on, each with its own size. Add the screen to the tag: [POINT:x,y:short label:screen2]. x and y are then in that screen's screenshot. Say which screen when it helps, like "on your right screen".
 
 If you cannot see what they mean, say so and ask them to scroll to it or open it.
 When the mouse pointer position is given, words like "this" or "here" usually mean something near it.
@@ -45,6 +47,24 @@ export function guideUserText(shot: Pick<ScreenShot, 'width' | 'height' | 'curso
   return `Screenshot: ${shot.width}x${shot.height} pixels.${pointer}\nThe user said: ${transcript}`;
 }
 
+/** The text that goes with several screenshots (one per screen). */
+export function guideUserTextMulti(
+  shots: Array<Pick<ScreenShot, 'width' | 'height' | 'cursor' | 'screen'>>,
+  screens: ScreenInfo[],
+  pointerScreen: number | undefined,
+  transcript: string,
+): string {
+  const p = shots.find((s) => s.screen === pointerScreen)?.cursor;
+  const pointer = p ? ` The mouse pointer is on screen ${pointerScreen} at (${p.x}, ${p.y}).` : '';
+  const left = screens.length > shots.length ? ` The user has ${screens.length} screens; only these ${shots.length} are shown.` : '';
+  return `${shots.length} screens:\n${describeScreens(shots, screens, pointerScreen)}${pointer}${left}\nThe user said: ${transcript}`;
+}
+
+/** Label sent before each screenshot when there are several. */
+export function screenLabel(shot: Pick<ScreenShot, 'screen' | 'width' | 'height'>): string {
+  return `Screen ${shot.screen ?? 1} (${shot.width}x${shot.height}):`;
+}
+
 /**
  * Do mode (spec 15B). Risky steps go through the request_confirmation tool;
  * the app also checks every action itself (SafetyGate).
@@ -57,6 +77,7 @@ How to act:
 - After an action that changes the screen in a way you need to check, take a screenshot. Use zoom for small text.
 - Prefer reliable keyboard shortcuts when they are faster. This is a ${process.platform === 'darwin' ? 'Mac: use super for the Command key, for example super+space opens Spotlight and super+n makes a new document' : 'Windows PC: the super key is the Windows key'}.
 - When the task is done, say so in one short sentence and stop calling tools.
+- If the user has more than one screen, you start on the screen with their mouse pointer. To work on another screen, call switch_display with its number: you get a screenshot of it, and from then on all coordinates are in that screen's screenshot. Only one screen is under your control at a time.
 
 Safety rules you must follow:
 - Before sending, posting, deleting, buying, paying, submitting a form, accepting terms, or changing system or security settings, call request_confirmation with a one line summary of exactly what you are about to do, as the last tool call in that turn. Do the step only after the result says the user approved. If they did not, follow what they said.
@@ -69,6 +90,14 @@ Safety rules you must follow:
 The user's words are a speech-to-text transcript, so expect small recognition errors.`;
 
 /** First user message of a Do task, next to the opening screenshot. */
-export function doUserText(shot: Pick<ScreenShot, 'width' | 'height' | 'cursor'>, request: string): string {
-  return `${guideUserText(shot, request)}\nAll coordinates are in this screenshot's ${shot.width}x${shot.height} pixel space.`;
+export function doUserText(
+  shot: Pick<ScreenShot, 'width' | 'height' | 'cursor' | 'screen'>,
+  request: string,
+  screens: ScreenInfo[] = [],
+): string {
+  const base = `${guideUserText(shot, request)}\nAll coordinates are in this screenshot's ${shot.width}x${shot.height} pixel space.`;
+  if (screens.length < 2 || shot.screen === undefined) return base;
+  const pos = screenPositions(screens);
+  const list = screens.map((s) => `screen ${s.number}${pos.get(s.number) ? ` (${pos.get(s.number)})` : ''}`).join(', ');
+  return `${base}\nThe user has ${screens.length} screens: ${list}. This screenshot is screen ${shot.screen}. Use switch_display to work on another one.`;
 }

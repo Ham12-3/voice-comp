@@ -22,9 +22,9 @@ import type { StreamOptions, StreamResult } from './agent/claudeClient';
 import type { DoOutcome, DoStepInfo, DoTask } from './agent/doMode';
 import { PointTagParser } from './agent/pointTags';
 import { routeRequest, type ModeSetting, type Route, type TaskState } from './agent/router';
-import { GUIDE_PROMPT, VOICE_CHAT_PROMPT, guideUserText } from './agent/prompts';
+import { GUIDE_PROMPT, VOICE_CHAT_PROMPT, guideUserText, guideUserTextMulti, screenLabel } from './agent/prompts';
 import { imageToScreen } from './screen/coords';
-import type { Point, ScreenPort, ScreenShot } from './screen/types';
+import type { Point, ScreenInfo, ScreenPort, ScreenSet, ScreenShot } from './screen/types';
 import type { TimingKey, TimingRecord, TimingSink } from './timings';
 import { AsyncQueue } from './util/asyncQueue';
 import { SentenceChunker } from './voice/sentenceChunker';
@@ -58,7 +58,7 @@ export interface DoPort {
   /** Model used for Do mode right now (for logs). */
   model(): string;
   setting(): ModeSetting;
-  newTask(shot: ScreenShot, request: string): DoTask;
+  newTask(shot: ScreenShot, request: string, screens?: ScreenInfo[]): DoTask;
   /** Calls back once if the user moves the mouse or types. Returns a stop function. */
   watchTakeover(onTakeover: (why: 'mouse' | 'keyboard') => void): () => void;
   stopWatching(): void;
@@ -83,6 +83,8 @@ export interface OrchestratorDeps {
   maxWords: number;
   maxPoints?: number;
   captureTimeoutMs?: number;
+  /** Guide mode sees every screen (default: only the pointer's). */
+  allScreens?(): boolean;
   /** Every finished turn, for the History section (in memory only). */
   onTurnLogged?(entry: HistoryEntry): void;
   now?: () => number;
@@ -98,7 +100,10 @@ interface Turn {
   handsFree?: boolean;
   abort: AbortController;
   stt?: SttSession;
+  /** The pointer's screen (Do mode works on one screen). */
   shot?: Promise<ScreenShot | undefined>;
+  /** Every screen, when Guide mode may see them all. */
+  screens?: Promise<ScreenSet | undefined>;
   ttsName: string;
   user: string;
   reply: string;
@@ -276,17 +281,24 @@ export class Orchestrator {
 
     // Screenshot now, while the user talks, so it is ready on release.
     if (this.d.screen?.available()) {
-      t.shot = this.d.screen.capture().then(
-        (shot) => {
+      const screen = this.d.screen;
+      const capture: Promise<ScreenSet> =
+        screen.captureAll && this.d.allScreens?.()
+          ? screen.captureAll()
+          : screen.capture().then((shot) => ({ shots: [shot], pointer: 0, screens: screen.screens?.() ?? [] }));
+      t.screens = capture.then(
+        (set) => {
           t.marks.screenshot = this.now();
+          const shot = set.shots[set.pointer]!;
           t.screen = {
             width: shot.width,
             height: shot.height,
-            bytes: shot.data.length,
+            bytes: set.shots.reduce((n, x) => n + x.data.length, 0),
             format: shot.mediaType,
-            captureMs: shot.captureMs,
+            captureMs: Math.max(...set.shots.map((x) => x.captureMs)),
+            ...(set.shots.length > 1 ? { count: set.shots.length } : {}),
           };
-          return shot;
+          return set;
         },
         (err: unknown) => {
           t.error ??= `screen: ${errMessage(err)}`;
@@ -294,6 +306,7 @@ export class Orchestrator {
           return undefined;
         },
       );
+      t.shot = t.screens.then((set) => set?.shots[set.pointer]);
     }
 
     try {
@@ -415,7 +428,8 @@ export class Orchestrator {
     const agent = this.d.agent!;
     const { signal } = t.abort;
     t.doMode = { outcome: 'started', steps: [] };
-    const shot = t.shot ? await withTimeout(t.shot, this.d.captureTimeoutMs ?? 1500) : undefined;
+    const set = t.screens ? await withTimeout(t.screens, this.d.captureTimeoutMs ?? 1500) : undefined;
+    const shot = set?.shots[set.pointer];
     if (signal.aborted || this.turn !== t) return;
 
     let task = this.task;
@@ -424,7 +438,7 @@ export class Orchestrator {
       task.answer(route === 'approve', t.user);
       agent.log?.(route === 'approve' ? 'approved' : 'declined', `${what} (you said: ${t.user})`);
     } else if (route !== 'do' && task && task.status !== 'stopped') {
-      task.addUserText(t.user, shot);
+      task.addUserText(t.user, set?.shots);
     } else {
       this.endTask();
       if (!shot) {
@@ -437,7 +451,7 @@ export class Orchestrator {
         );
         return;
       }
-      task = agent.newTask(shot, t.user);
+      task = agent.newTask(shot, t.user, set?.screens);
       agent.newTaskLogged?.(t.user);
       this.task = task;
     }
@@ -588,11 +602,11 @@ export class Orchestrator {
 
   private async respond(t: Turn): Promise<void> {
     const { signal } = t.abort;
-    const shot = t.shot
-      ? await withTimeout(t.shot, this.d.captureTimeoutMs ?? 1500)
-      : undefined;
+    const set = t.screens ? await withTimeout(t.screens, this.d.captureTimeoutMs ?? 1500) : undefined;
+    const shot = set?.shots[set.pointer];
+    const many = set !== undefined && set.shots.length > 1;
     if (signal.aborted || this.turn !== t) return;
-    if (t.shot && !shot) this.log('answering without a screenshot');
+    if (t.screens && !shot) this.log('answering without a screenshot');
 
     const sentences = new AsyncQueue<string>();
     const chunker = new SentenceChunker(this.d.maxWords);
@@ -614,11 +628,17 @@ export class Orchestrator {
       sentences.push(text);
     };
     /** A tag goes with the sentence it follows, or the one it sits inside. */
-    const addPoint = (x: number, y: number, label: string) => {
+    const addPoint = (x: number, y: number, label: string, screen?: number) => {
       if (!shot || t.points >= maxPoints) return;
-      const at = imageToScreen({ x, y }, shot);
+      // A point names its screen when there are several; otherwise it's the pointer's.
+      const on = many && screen !== undefined ? set.shots.find((s) => s.screen === screen) : shot;
+      if (!on) {
+        this.log('point on a screen that was not shown', { screen, label });
+        return;
+      }
+      const at = imageToScreen({ x, y }, on);
       if (!at) {
-        this.log('point outside the screenshot', { x, y, label });
+        this.log('point outside the screenshot', { x, y, label, screen });
         return;
       }
       t.points++;
@@ -633,13 +653,13 @@ export class Orchestrator {
     const onText = (delta: string) => {
       for (const seg of tags.push(delta)) {
         if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
-        else addPoint(seg.x, seg.y, seg.label);
+        else addPoint(seg.x, seg.y, seg.label, seg.screen);
       }
     };
     const finish = () => {
       for (const seg of tags.flush()) {
         if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
-        else addPoint(seg.x, seg.y, seg.label);
+        else addPoint(seg.x, seg.y, seg.label, seg.screen);
       }
       for (const s of chunker.flush()) emit(s);
       // Points after the last sentence go with it.
@@ -684,7 +704,11 @@ export class Orchestrator {
       const opts: StreamOptions = {
         system: shot ? GUIDE_PROMPT : VOICE_CHAT_PROMPT,
         history: this.d.history.messages(),
-        user: shot ? guideUserText(shot, t.user) : t.user,
+        user: !shot
+          ? t.user
+          : many
+            ? guideUserTextMulti(set.shots, set.screens, shot.screen, t.user)
+            : guideUserText(shot, t.user),
         signal,
         onText: (delta) => {
           if (signal.aborted) return;
@@ -693,7 +717,8 @@ export class Orchestrator {
           onText(delta);
         },
       };
-      if (shot) opts.image = { data: shot.data, mediaType: shot.mediaType };
+      if (many) opts.images = set.shots.map((s) => ({ label: screenLabel(s), data: s.data, mediaType: s.mediaType }));
+      else if (shot) opts.image = { data: shot.data, mediaType: shot.mediaType };
       const result = await this.d.llm.stream(opts);
       t.tokens = { input: result.inputTokens, output: result.outputTokens, cacheRead: result.cacheReadTokens };
       finish();

@@ -32,6 +32,8 @@ export interface StreamOptions {
   user: string;
   /** Sent before the user text, as Anthropic recommends for images. */
   image?: ImageInput;
+  /** Several screenshots (one per screen), each after its label. Used instead of image. */
+  images?: Array<ImageInput & { label: string }>;
   /** Overrides config.llm.guideModel (used by the pointing test). */
   model?: string;
   /** Overrides config.llm.thinking (used by the speed test). */
@@ -94,6 +96,8 @@ export interface AgentStepOptions {
   onText(delta: string): void;
   /** A text or thinking block ended: a good place to flush speech. */
   onBlockEnd?(): void;
+  /** Extra tools for this task (switch_display with several screens). Fixed for a task. */
+  tools?: Anthropic.Tool[];
 }
 
 export interface AgentStepResult {
@@ -178,7 +182,7 @@ export class ClaudeClient {
         // The cache breakpoint on the system prompt covers the toolset before it.
         system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
         // The tool list never changes during a task (changing it breaks the cache).
-        tools: [{ type: 'computer_toolset_20260801' }, CONFIRM_TOOL_DEF],
+        tools: [{ type: 'computer_toolset_20260801' }, CONFIRM_TOOL_DEF, ...(opts.tools ?? [])],
         messages: withCacheMarkers(opts.messages),
       },
       { signal: opts.signal },
@@ -236,6 +240,15 @@ export function withCacheMarkers(messages: Anthropic.MessageParam[], count = 3):
 }
 
 function userContent(opts: StreamOptions): string | Anthropic.ContentBlockParam[] {
+  if (opts.images?.length) {
+    return [
+      ...opts.images.flatMap((img): Anthropic.ContentBlockParam[] => [
+        { type: 'text', text: img.label },
+        { type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data.toString('base64') } },
+      ]),
+      { type: 'text', text: opts.user },
+    ];
+  }
   if (!opts.image) return opts.user;
   return [
     {

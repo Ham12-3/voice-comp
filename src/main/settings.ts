@@ -26,6 +26,7 @@ export function settingsFrom(c: AppConfig): UserSettings {
     handsFree: c.handsFree.enabled,
     hotkey: c.hotkey.preset,
     screenshotFormat: c.screen.format,
+    screens: c.screen.allScreens ? 'all' : 'pointer',
   };
 }
 
@@ -94,6 +95,10 @@ function applyOne(c: AppConfig, key: keyof UserSettings, v: unknown): boolean {
     case 'screenshotFormat':
       if (str !== 'png' && str !== 'jpeg') return false;
       c.screen.format = str;
+      return true;
+    case 'screens':
+      if (str !== 'all' && str !== 'pointer') return false;
+      c.screen.allScreens = str === 'all';
       return true;
   }
 }

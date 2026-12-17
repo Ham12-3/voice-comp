@@ -8,7 +8,8 @@ A desktop voice buddy that lives next to your cursor. Hold a hotkey, talk, and i
 - Done: **M1** (voice loop). Checklist: [docs/M1-acceptance.md](docs/M1-acceptance.md)
 - Done: **M2** to **M5** (Guide, Do, Safety, Speed). Checklists in [docs/](docs/)
 - Done: **M6** (Polish and Windows). Checklist: [docs/M6-acceptance.md](docs/M6-acceptance.md)
-- Current: **M7** (free voice on this computer: NVIDIA Parakeet and Kokoro). Checklist: [docs/M7-acceptance.md](docs/M7-acceptance.md)
+- Done: **M7** (free voice on this computer: NVIDIA Parakeet and Kokoro). Checklist: [docs/M7-acceptance.md](docs/M7-acceptance.md)
+- Current: **M8** (multi-monitor). Checklist: [docs/M8-acceptance.md](docs/M8-acceptance.md)
 - Windows set-up: [docs/WINDOWS.md](docs/WINDOWS.md)
 
 ## API keys

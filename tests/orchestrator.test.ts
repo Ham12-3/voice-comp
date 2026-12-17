@@ -7,7 +7,7 @@ import { DoTask, type DoLlm } from '../src/main/agent/doMode';
 import type { ModeSetting } from '../src/main/agent/router';
 import type { ExecAction } from '../src/main/control/executor';
 import { Orchestrator, type DoPort, type LlmPort, type UiPort } from '../src/main/orchestrator';
-import type { ScreenPort, ScreenShot } from '../src/main/screen/types';
+import type { ScreenPort, ScreenSet, ScreenShot } from '../src/main/screen/types';
 import type { TimingRecord } from '../src/main/timings';
 import type { SttCallbacks, SttClient, SttSession } from '../src/main/voice/stt/types';
 import type { SpeakOptions, TtsClient } from '../src/main/voice/tts/types';
@@ -81,7 +81,30 @@ class FakeLlm implements LlmPort {
 class FakeScreen implements ScreenPort {
   allowed = true;
   captures = 0;
+  capturesAll = 0;
   fail = false;
+  /** Two screens: this one (screen 1, pointer) and one to its right (screen 2). */
+  async captureAll(): Promise<ScreenSet> {
+    this.capturesAll++;
+    const one = { ...(await this.capture()), screen: 1 };
+    this.captures--;
+    const two: ScreenShot = {
+      ...one,
+      data: Buffer.from('png2'),
+      displayId: 2,
+      bounds: { x: 2020, y: 0, width: 1920, height: 1080 },
+      screen: 2,
+    };
+    delete two.cursor;
+    return {
+      shots: [one, two],
+      pointer: 0,
+      screens: [
+        { number: 1, displayId: 1, bounds: one.bounds },
+        { number: 2, displayId: 2, bounds: two.bounds },
+      ],
+    };
+  }
   available() {
     return this.allowed;
   }
@@ -103,7 +126,7 @@ class FakeScreen implements ScreenPort {
   }
 }
 
-function setup(withScreen = false, agent?: DoPort) {
+function setup(withScreen = false, agent?: DoPort, allScreens = false) {
   const screen = new FakeScreen();
   const stt = new FakeStt();
   const tts = new FakeTts();
@@ -133,6 +156,7 @@ function setup(withScreen = false, agent?: DoPort) {
     history,
     timings: { write: (r) => timings.push(r) },
     ...(withScreen ? { screen } : {}),
+    ...(allScreens ? { allScreens: () => true } : {}),
     ...(agent ? { agent } : {}),
     maxWords: 12,
     onTurnLogged: (e) => logged.push(e),
@@ -308,6 +332,33 @@ describe('Orchestrator in Guide mode', () => {
     const order = log.filter((l) => l.startsWith('point:') || l.startsWith('play:'));
     expect(order).toEqual(['play:1', 'point:1060,540:Settings', 'point:100,0:Wallpaper', 'play:1', 'play:1']);
     o.audioFinished(1);
+  });
+
+  it('with several screens, sends each one and points on the screen a tag names', async () => {
+    const { o, llm, log, screen, timings } = setup(true, undefined, true);
+    llm.deltas = ['It is on your right screen. [POINT:640,360:Save:screen2] Or here. [POINT:640,360:Open] [POINT:1,1:Gone:screen5]'];
+    o.hotkeyDown();
+    expect(screen.capturesAll).toBe(1);
+    o.hotkeyUp();
+    await flush();
+    const call = llm.calls[0]!;
+    expect(call.image).toBeUndefined();
+    expect(call.images?.map((i) => i.label)).toEqual(['Screen 1 (1280x720):', 'Screen 2 (1280x720):']);
+    expect(call.user).toContain('2 screens:\nScreen 1 (on the left, the mouse pointer is here): 1280x720 pixels.\nScreen 2 (on the right): 1280x720 pixels.');
+    // Screen 2's centre is x 2020 + 960; an untagged point goes on the pointer's screen; screen 5 doesn't exist.
+    expect(log.filter((l) => l.startsWith('point:'))).toEqual(['point:2980,540:Save', 'point:1060,540:Open']);
+    o.audioFinished(1);
+    expect(timings[0]?.screen).toMatchObject({ count: 2, bytes: 7 });
+  });
+
+  it('uses only the pointer screen when all screens is off', async () => {
+    const { o, llm, screen } = setup(true);
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(screen.capturesAll).toBe(0);
+    expect(llm.calls[0]!.image).toBeDefined();
+    expect(llm.calls[0]!.images).toBeUndefined();
   });
 
   it('attaches a tag inside a sentence to that sentence', async () => {

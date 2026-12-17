@@ -10,7 +10,8 @@ import { config } from '../config';
 import { createLogger } from '../logger';
 import { fitWithin, fitsAllModelTiers, screenToImage } from './coords';
 import { imageSize } from './imageSize';
-import type { ImageMediaType, ImageOut, ScreenPort, ScreenShot } from './types';
+import { numberScreens, pickScreens, screenAt } from './screens';
+import type { ImageMediaType, ImageOut, ScreenInfo, ScreenPort, ScreenSet, ScreenShot } from './types';
 
 const log = createLogger('screen');
 
@@ -44,35 +45,82 @@ export class ScreenService implements ScreenPort {
       throw new Error('The screen capture was empty. Check the Screen Recording permission.');
     }
 
-    const { data, mediaType } = encode(fitImage(source.thumbnail, target));
+    const shot = this.makeShot(source.thumbnail, target, display.id, display.bounds, cursor, started);
+    const all = this.screens();
+    const number = all.length > 1 ? all.find((x) => x.displayId === display.id)?.number : undefined;
+    if (number !== undefined) shot.screen = number;
+    return shot;
+  }
+
+  private makeShot(
+    thumbnail: NativeImage,
+    target: { width: number; height: number },
+    displayId: number,
+    bounds: { x: number; y: number; width: number; height: number },
+    cursor: { x: number; y: number },
+    started: number,
+  ): ScreenShot {
+    const { data, mediaType } = encode(fitImage(thumbnail, target));
     const size = imageSize(data);
     if (!size) throw new Error('Could not read the screenshot size');
     if (!fitsAllModelTiers(size.width, size.height)) {
       log.warn('screenshot is larger than the model limits', size);
     }
-
-    const scale = size.width / display.bounds.width;
     const shot: ScreenShot = {
       data,
       mediaType,
       width: size.width,
       height: size.height,
-      displayId: display.id,
-      bounds: { ...display.bounds },
-      scale,
+      displayId,
+      bounds: { ...bounds },
+      scale: size.width / bounds.width,
       captureMs: Math.round(performance.now() - started),
     };
     const pointer = screenToImage(cursor, shot);
     if (pointer) shot.cursor = pointer;
-
-    log.debug('captured', {
-      display: display.id,
-      size,
-      bytes: data.length,
-      ms: shot.captureMs,
-    });
+    log.debug('captured', { display: displayId, size, bytes: data.length, ms: shot.captureMs });
     if (config.debug.saveScreenshots) void saveForDebug(shot);
     return shot;
+  }
+
+  screens(): ScreenInfo[] {
+    return numberScreens(screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds })));
+  }
+
+  /**
+   * Every screen (up to config.screen.maxScreens, always including the
+   * pointer's) in one capture call: desktopCapturer grabs all screens anyway,
+   * and fits each into the size asked for, keeping its shape.
+   */
+  async captureAll(): Promise<ScreenSet> {
+    const started = performance.now();
+    const cursor = screen.getCursorScreenPoint();
+    const all = this.screens();
+    const pointer = screenAt(all, cursor);
+    const chosen = pickScreens(all, pointer?.displayId, config.screen.maxScreens);
+    const targets = chosen.map((s) => fitWithin(s.bounds.width, s.bounds.height, config.screen.maxLongEdge));
+    const box = {
+      width: Math.max(...targets.map((t) => t.width)),
+      height: Math.max(...targets.map((t) => t.height)),
+    };
+    const sources = await this.hideOverlay(() => desktopCapturer.getSources({ types: ['screen'], thumbnailSize: box }));
+    const many = all.length > 1;
+    const shots: ScreenShot[] = [];
+    chosen.forEach((info, i) => {
+      const source =
+        sources.find((src) => src.display_id === String(info.displayId)) ?? (sources.length === 1 && chosen.length === 1 ? sources[0] : undefined);
+      if (!source || source.thumbnail.isEmpty()) {
+        log.warn('no capture for a screen', { screen: info.number, display: info.displayId });
+        return;
+      }
+      const shot = this.makeShot(source.thumbnail, targets[i]!, info.displayId, info.bounds, cursor, started);
+      if (many) shot.screen = info.number;
+      shots.push(shot);
+    });
+    if (shots.length === 0) throw new Error('The screen capture was empty. Check the Screen Recording permission.');
+    const p = shots.findIndex((s) => s.displayId === pointer?.displayId);
+    log.debug('captured all', { screens: shots.map((s) => s.screen), ms: Math.round(performance.now() - started) });
+    return { shots, pointer: Math.max(0, p), screens: all };
   }
 
   async zoom(shot: ScreenShot, region: [number, number, number, number]): Promise<ImageOut> {

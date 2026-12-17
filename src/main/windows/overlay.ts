@@ -22,6 +22,8 @@ export class Overlay {
   private pinnedUntil = 0;
   private hiders = 0;
   private control = false;
+  /** Do mode: the display the agent is working on (border and Stop button go there). */
+  private focusId: number | undefined;
   private interactive = false;
   /** False while the agent is moving the mouse, so its clicks pass through. */
   private userMayClick: () => boolean = () => true;
@@ -154,11 +156,22 @@ export class Overlay {
     this.win?.webContents.send(IPC.buddyClearPoints);
   }
 
+  /** Do mode: keep the overlay on the display the agent works on, until control ends. */
+  focusDisplay(displayId: number): void {
+    this.focusId = displayId;
+    this.moveTo(displayId);
+  }
+
   /** Do mode: show the "AI in control" border and the Stop button. */
   setControl(state: ControlState, userMayClick?: () => boolean): void {
     if (userMayClick) this.userMayClick = userMayClick;
     this.control = state !== 'off';
-    if (!this.control) this.setInteractive(false);
+    if (!this.control) {
+      this.setInteractive(false);
+      this.focusId = undefined;
+    } else if (this.focusId !== undefined) {
+      this.moveTo(this.focusId);
+    }
     this.win?.webContents.send(IPC.controlState, state);
   }
 
@@ -214,8 +227,25 @@ export class Overlay {
     win.webContents.send(IPC.overlayCursor, local);
   }
 
+  private moveTo(displayId: number): void {
+    const win = this.win;
+    const display = screen.getAllDisplays().find((d) => d.id === displayId);
+    if (!win || win.isDestroyed() || !display || display.id === this.displayId) return;
+    this.displayId = display.id;
+    win.setBounds(display.bounds);
+    this.lastSent = undefined;
+    log.debug('moved to display', { display: display.id, bounds: display.bounds });
+  }
+
   /** Moves the overlay to the display under the cursor when that changes. */
   private followCursorDisplay(force: boolean, cursor = screen.getCursorScreenPoint()): Display {
+    if (this.control && this.focusId !== undefined) {
+      const focused = screen.getAllDisplays().find((d) => d.id === this.focusId);
+      if (focused) {
+        if (force) this.moveTo(focused.id);
+        return focused;
+      }
+    }
     const display = screen.getDisplayNearestPoint(cursor);
     const win = this.win;
     if (!force && Date.now() < this.pinnedUntil) {

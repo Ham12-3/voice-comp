@@ -176,15 +176,16 @@ export function createAssistant(
     onTurnLogged: (entry) => conversation.add(entry),
     timings,
     screen: screenService,
+    allScreens: () => config.screen.allScreens,
     agent: {
       model: () => (config.do.fast ? config.do.fastModel : config.do.model),
       setting: () => config.mode.setting,
       followUpMs: config.do.followUpSeconds * 1000,
-      newTask: (shot, request) => {
+      newTask: (shot, request, screens) => {
         const fast = config.do.fast;
         const model = fast ? config.do.fastModel : config.do.model;
         log.info('do task', { model });
-        return new DoTask(
+        const task = new DoTask(
           {
             llm: {
               step: (o) =>
@@ -202,6 +203,7 @@ export function createAssistant(
             screen: screenService,
             exec: executor,
             gate,
+            onDisplay: (id) => overlay.focusDisplay(id),
             limits: {
               maxSteps: config.do.maxSteps,
               maxMs: config.do.maxMinutes * 60_000,
@@ -211,7 +213,10 @@ export function createAssistant(
           },
           shot,
           request,
+          screens,
         );
+        overlay.focusDisplay(shot.displayId);
+        return task;
       },
       watchTakeover: (cb) => {
         const gen = ++watchGen;

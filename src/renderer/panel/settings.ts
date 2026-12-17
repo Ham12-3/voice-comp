@@ -46,6 +46,7 @@ export function mountSettings(): void {
   const voiceNote = $<HTMLElement>('voice-note');
   const hotkey = $<HTMLSelectElement>('set-hotkey');
   const format = $<HTMLSelectElement>('set-format');
+  const screensSel = $<HTMLSelectElement>('set-screens');
   const handsFree = $<HTMLInputElement>('set-hands-free');
   const muted = $<HTMLInputElement>('set-muted');
   const hotkeyNameEl = $<HTMLElement>('hotkey-name');
@@ -74,6 +75,7 @@ export function mountSettings(): void {
       s.hotkey,
     );
     format.value = s.screenshotFormat;
+    screensSel.value = s.screens;
     handsFree.checked = s.handsFree;
     muted.checked = s.muted;
     const [a, b] = hotkeyName(s.hotkey, api.platform).split(' + ');
@@ -92,6 +94,7 @@ export function mountSettings(): void {
   doModel.addEventListener('change', () => void set({ doModel: doModel.value }));
   hotkey.addEventListener('change', () => void set({ hotkey: hotkey.value as HotkeyPreset }));
   format.addEventListener('change', () => void set({ screenshotFormat: format.value as UserSettings['screenshotFormat'] }));
+  screensSel.addEventListener('change', () => void set({ screens: screensSel.value as UserSettings['screens'] }));
   handsFree.addEventListener('change', () => void set({ handsFree: handsFree.checked }));
   muted.addEventListener('change', () => void set({ muted: muted.checked }));
   sttSel.addEventListener('change', () => void set({ sttProvider: sttSel.value as UserSettings['sttProvider'] }));

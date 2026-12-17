@@ -17,17 +17,36 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { InputExecutor, ExecAction, MouseButton } from '../control/executor';
 import type { GateAction, GateDecision, SafetyGate } from '../control/safetyGate';
 import { imageToScreen, screenToImage } from '../screen/coords';
-import type { ImageOut, Point, ScreenPort, ScreenShot } from '../screen/types';
+import type { ImageOut, Point, ScreenInfo, ScreenPort, ScreenShot } from '../screen/types';
 import type { AgentStepOptions, AgentStepResult } from './claudeClient';
 import { doUserText } from './prompts';
 
 export const NOT_EXECUTED = 'Not executed: an earlier computer action in this turn failed.';
 /** Actions that only look, so need no follow-up screenshot. */
-const LOOK_ONLY = new Set(['screenshot', 'zoom', 'cursor_position']);
+const LOOK_ONLY = new Set(['screenshot', 'zoom', 'cursor_position', 'switch_display']);
 
 export const NOT_EXECUTED_PAUSED = 'Not executed: the user paused the task before this action.';
 export const NOT_EXECUTED_DECLINED = 'Not executed: the user did not approve an earlier step in this turn.';
 export const CONFIRM_TOOL = 'request_confirmation';
+export const SWITCH_TOOL = 'switch_display';
+
+/** Do mode with several screens: move to another one. */
+export const SWITCH_DISPLAY_TOOL_DEF: Anthropic.Tool = {
+  name: SWITCH_TOOL,
+  description:
+    'Work on another of the user\'s screens. The result is a screenshot of that screen, and from then on every computer action and coordinate applies to it, in that screenshot\'s pixel space.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      screen: { type: 'integer', description: 'The screen number, as listed at the start of the task (1 is the left-most).' },
+    },
+    required: ['screen'],
+    additionalProperties: false,
+  },
+  strict: true,
+};
+
+
 
 export type DoOutcome = 'done' | 'paused' | 'stopped' | 'limit' | 'confirm';
 export type PauseReason = 'takeover' | 'interrupt' | 'limit' | 'error' | 'confirm';
@@ -58,13 +77,15 @@ export interface DoStepInfo {
 }
 
 export interface DoLlm {
-  step(opts: Pick<AgentStepOptions, 'messages' | 'signal' | 'onText' | 'onBlockEnd'>): Promise<AgentStepResult>;
+  step(opts: Pick<AgentStepOptions, 'messages' | 'signal' | 'onText' | 'onBlockEnd' | 'tools'>): Promise<AgentStepResult>;
 }
 
 export interface DoTaskDeps {
   llm: DoLlm;
   screen: ScreenPort;
   exec: Pick<InputExecutor, 'run' | 'cursor'>;
+  /** The agent moved to another display (switch_display), for the overlay. */
+  onDisplay?(displayId: number): void;
   /** Checks every action before it runs (M4). */
   gate?: Pick<SafetyGate, 'check'>;
   limits: {
@@ -128,14 +149,30 @@ export class DoTask {
   private lastClick: Point | undefined;
   private readonly now: () => number;
 
+  /** The user's screens when there are several (switch_display), else empty. */
+  private readonly screens: ScreenInfo[];
+
   constructor(
     private readonly d: DoTaskDeps,
     firstShot: ScreenShot,
     request: string,
+    screens: ScreenInfo[] = [],
   ) {
     this.now = d.now ?? (() => Date.now());
     this.shot = firstShot;
-    this.pending = [imageBlock(firstShot), { type: 'text', text: doUserText(firstShot, request) }];
+    // Fixed for the whole task, so the tool list never changes (prompt caching).
+    this.screens = screens.length > 1 && firstShot.screen !== undefined ? screens : [];
+    this.pending = [imageBlock(firstShot), { type: 'text', text: doUserText(firstShot, request, this.screens) }];
+  }
+
+  /** The screen the agent is working on, when there are several. */
+  get screenNumber(): number | undefined {
+    return this.shot.screen;
+  }
+
+  /** The display the agent is working on. */
+  get displayId(): number {
+    return this.shot.displayId;
   }
 
   get status(): DoStatus {
@@ -188,7 +225,9 @@ export class DoTask {
    * The user's newest words, sent with the next request, with a screenshot
    * taken as they spoke when it matches the task's display.
    */
-  addUserText(text: string, shot?: ScreenShot): void {
+  addUserText(text: string, shots?: ScreenShot | ScreenShot[]): void {
+    const list = Array.isArray(shots) ? shots : shots ? [shots] : [];
+    const shot = list.find((s) => s.displayId === this.shot.displayId);
     const fits =
       shot && shot.displayId === this.shot.displayId && shot.width === this.shot.width && shot.height === this.shot.height;
     if (shot && fits) {
@@ -285,6 +324,7 @@ export class DoTask {
       let res: AgentStepResult;
       try {
         res = await this.d.llm.step({
+          ...(this.screens.length > 1 ? { tools: [SWITCH_DISPLAY_TOOL_DEF] } : {}),
           messages: this.messages,
           signal: this.stepAbort.signal,
           onText: (delta) => {
@@ -414,6 +454,18 @@ export class DoTask {
         continue;
       }
 
+      if (use.name === SWITCH_TOOL && use.toolset_name !== 'computer') {
+        try {
+          b.descriptions.push(describe(use));
+          io.onAction?.(describe(use));
+          b.results.push({ type: 'tool_result', tool_use_id: use.id, content: await this.switchDisplay(use) });
+        } catch (err) {
+          b.failed = true;
+          b.results.push(errorResult(use, `Error: ${err instanceof Error ? err.message : String(err)}`));
+        }
+        continue;
+      }
+
       try {
         // The safety check, unless the user already approved this action.
         if (!answer && this.d.gate) {
@@ -476,6 +528,29 @@ export class DoTask {
     this.confirmation = { summary: decision.summary, via: 'gate' };
     io.onSafety?.({ kind: 'confirm', text: `${describe(use)}: ${decision.summary}` });
     return 'wait';
+  }
+
+  /** switch_display: from now on, work on another screen. */
+  private async switchDisplay(use: Anthropic.ToolUseBlock): Promise<Array<Anthropic.TextBlockParam | Anthropic.ImageBlockParam>> {
+    const n = (use.input as { screen?: unknown } | undefined)?.screen;
+    const target = this.screens.find((s) => s.number === n);
+    if (!target) {
+      const list = this.screens.map((s) => s.number).join(', ');
+      throw new Error(`There is no screen ${String(n)}. The screens are ${list || 'not available'}.`);
+    }
+    const shot = await this.d.screen.capture(target.displayId);
+    this.images++;
+    if (shot.screen === undefined) shot.screen = target.number;
+    this.shot = shot;
+    this.lastClick = undefined;
+    this.d.onDisplay?.(shot.displayId);
+    return [
+      {
+        type: 'text',
+        text: `Now on screen ${target.number}. Screenshots are ${shot.width}x${shot.height} pixels, and all coordinates are now in this screen's screenshot.`,
+      },
+      imageBlock(shot),
+    ];
   }
 
   private async capture(): Promise<ScreenShot> {

@@ -51,7 +51,7 @@ describe('PointTagParser', () => {
   });
 
   it('accepts decimals, spaces, lowercase and a screen suffix; drops POINT:none', () => {
-    expect(parseTag(' 10.5 , 20 : Dock icon :screen1')).toEqual({ type: 'point', x: 10.5, y: 20, label: 'Dock icon' });
+    expect(parseTag(' 10.5 , 20 : Dock icon :screen1')).toEqual({ type: 'point', x: 10.5, y: 20, label: 'Dock icon', screen: 1 });
     expect(run(['[point:3,4]'])).toEqual([{ type: 'point', x: 3, y: 4, label: '' }]);
     expect(run(['Nothing to show. [POINT:none]'])).toEqual([{ type: 'text', text: 'Nothing to show. ' }]);
   });

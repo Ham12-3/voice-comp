@@ -107,6 +107,10 @@ export interface AppConfig {
     jpegQuality: number;
     /** Wait this long for the screenshot before answering without it. */
     captureTimeoutMs: number;
+    /** Guide mode sees every screen (true) or only the pointer's. */
+    allScreens: boolean;
+    /** Most screens sent to Claude at once (each is about 1,300 tokens). */
+    maxScreens: number;
     /** After hiding the overlay, let the window server redraw before capturing. */
     hideSettleMs: number;
   };
@@ -230,6 +234,8 @@ export const defaultConfig: AppConfig = {
     format: 'png',
     jpegQuality: 80,
     captureTimeoutMs: 1500,
+    allScreens: true,
+    maxScreens: 3,
     hideSettleMs: 50,
   },
   guide: {

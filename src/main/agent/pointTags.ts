@@ -5,7 +5,7 @@
 
 export type Segment =
   | { type: 'text'; text: string }
-  | { type: 'point'; x: number; y: number; label: string };
+  | { type: 'point'; x: number; y: number; label: string; screen?: number };
 
 const OPEN = '[POINT:';
 /** A "[POINT:" that has not closed after this many characters is just text. */
@@ -79,6 +79,11 @@ export class PointTagParser {
 export function parseTag(inner: string): Extract<Segment, { type: 'point' }> | undefined {
   const m = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?::(.*))?$/s.exec(inner);
   if (!m) return undefined; // for example [POINT:none]
-  const label = (m[3] ?? '').replace(/:\s*screen\s*\d+\s*$/i, '').trim();
-  return { type: 'point', x: Number(m[1]), y: Number(m[2]), label };
+  const rest = m[3] ?? '';
+  // The screen goes last ("label:screen2"); a bare "screen2" label is a screen too.
+  const sm = /(?:^|:)\s*screen\s*(\d+)\s*$/i.exec(rest);
+  const label = (sm ? rest.slice(0, sm.index) : rest).trim();
+  const point: Extract<Segment, { type: 'point' }> = { type: 'point', x: Number(m[1]), y: Number(m[2]), label };
+  if (sm) point.screen = Number(sm[1]);
+  return point;
 }

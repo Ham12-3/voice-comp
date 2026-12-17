@@ -18,6 +18,8 @@ export interface UserSettings {
   handsFree: boolean;
   hotkey: HotkeyPreset;
   screenshotFormat: 'png' | 'jpeg';
+  /** Guide mode sees every screen, or only the one with the pointer. */
+  screens: 'all' | 'pointer';
 }
 
 const KEYS: ReadonlyArray<keyof UserSettings> = [
@@ -33,6 +35,7 @@ const KEYS: ReadonlyArray<keyof UserSettings> = [
   'handsFree',
   'hotkey',
   'screenshotFormat',
+  'screens',
 ];
 
 export function isUserSettingsKey(k: string): k is keyof UserSettings {

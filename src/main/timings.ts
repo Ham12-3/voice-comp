@@ -19,7 +19,8 @@ export interface TimingRecord {
   /** Milliseconds between stages; missing when a stage never happened. */
   ms: Partial<Record<TimingKey, number>>;
   tokens?: { input: number; output: number; cacheRead: number };
-  screen?: { width: number; height: number; bytes: number; format: string; captureMs: number };
+  /** The pointer's screen; bytes is for all screens sent, count when more than one. */
+  screen?: { width: number; height: number; bytes: number; format: string; captureMs: number; count?: number };
   /** How many points the buddy flew to. */
   points?: number;
   /** Do mode: how the run ended and each Claude step (text only, no screenshots). */

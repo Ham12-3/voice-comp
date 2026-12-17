@@ -29,6 +29,8 @@ export interface ScreenShot {
   scale: number;
   /** Mouse pointer in image pixels, if it was on this display. */
   cursor?: Point;
+  /** With more than one screen: this one's number (1 is the left-most). */
+  screen?: number;
   /** How long the capture took, ms. */
   captureMs: number;
 }
@@ -41,11 +43,32 @@ export interface ImageOut {
   height: number;
 }
 
+/** A connected display, numbered for Claude (left to right, then top to bottom). */
+export interface ScreenInfo {
+  number: number;
+  displayId: number;
+  bounds: Rect;
+}
+
+/** Every screen captured at once (Guide mode). */
+export interface ScreenSet {
+  /** In screen-number order. */
+  shots: ScreenShot[];
+  /** Index in shots of the screen with the mouse pointer. */
+  pointer: number;
+  /** All connected screens, also ones left out of shots. */
+  screens: ScreenInfo[];
+}
+
 export interface ScreenPort {
   /** False when the app cannot capture (for example, no Screen Recording permission). */
   available(): boolean;
   /** The display under the cursor, or a given display (Do mode keeps to one). */
   capture(displayId?: number): Promise<ScreenShot>;
+  /** Every screen (up to a limit, always including the pointer's), in one capture. */
+  captureAll?(): Promise<ScreenSet>;
+  /** The connected screens, numbered. */
+  screens?(): ScreenInfo[];
   /**
    * A region of a screenshot at full resolution, scaled to fit the screenshot's
    * own size. region is [x0, y0, x1, y1] in that screenshot's pixels.
