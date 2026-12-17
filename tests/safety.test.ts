@@ -119,6 +119,13 @@ describe('SafetyGate', () => {
     expect(await gate.check({ kind: 'key', text: 'super+s' }, ctx('Sending.'))).toEqual({ kind: 'allow' });
   });
 
+  it('treats a new line in typed text like Return', async () => {
+    const gate = new SafetyGate(undefined);
+    expect((await gate.check({ kind: 'type', text: 'see you soon\n' }, ctx('Sending the reply.'))).kind).toBe('confirm');
+    expect(await gate.check({ kind: 'type', text: 'reed.co.uk\n' }, ctx('Opening Reed.'))).toEqual({ kind: 'allow' });
+    expect(await gate.check({ kind: 'type', text: 'see you soon' }, ctx('Sending the reply.'))).toEqual({ kind: 'allow' });
+  });
+
   it('blocks typing into a password field or typing a card number', async () => {
     const gate = new SafetyGate(screenWith([box('Password', 300, 192, 70)]));
     const pw = await gate.check({ kind: 'type', text: 'hunter2' }, ctx('', { x: 450, y: 200 }));

@@ -153,11 +153,21 @@ export class InputExecutor {
         return `Scrolled ${a.direction}.`;
       }
       case 'type': {
-        const chars = [...a.text];
-        for (let i = 0; i < chars.length; i += this.opts.typeChunk) {
-          checkAbort(signal);
-          d.typeString(chars.slice(i, i + this.opts.typeChunk).join(''));
-          await sleep(8, signal);
+        // A typed new line or tab is sent as a character, which apps ignore
+        // (an address bar never goes), so press the real key for those.
+        for (const part of a.text.replace(/\r\n?/g, '\n').split(/([\n\t])/)) {
+          if (part === '\n' || part === '\t') {
+            checkAbort(signal);
+            d.keyTap(part === '\n' ? 'enter' : 'tab', []);
+            await sleep(8, signal);
+            continue;
+          }
+          const chars = [...part];
+          for (let i = 0; i < chars.length; i += this.opts.typeChunk) {
+            checkAbort(signal);
+            d.typeString(chars.slice(i, i + this.opts.typeChunk).join(''));
+            await sleep(8, signal);
+          }
         }
         return 'Typed.';
       }

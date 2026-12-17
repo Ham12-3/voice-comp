@@ -130,6 +130,16 @@ describe('InputExecutor', () => {
     expect(d2.typed.length).toBeLessThan('a long piece of text to type'.length);
   });
 
+  it('presses Return and Tab for new lines and tabs in typed text', async () => {
+    const d = new FakeDriver();
+    const ex = new InputExecutor(d, opts);
+    await ex.run({ kind: 'type', text: 'reed.co.uk\n' }, live());
+    expect(d.calls).toEqual(['type:reed', 'type:.co.', 'type:uk', 'tap:enter']);
+    const d2 = new FakeDriver();
+    await new InputExecutor(d2, opts).run({ kind: 'type', text: 'a\tb\r\nc' }, live());
+    expect(d2.calls).toEqual(['type:a', 'tap:tab', 'type:b', 'tap:enter', 'type:c']);
+  });
+
   it('repeats keys, caps repeats at 100 and maps combos', async () => {
     const d = new FakeDriver();
     const ex = new InputExecutor(d, opts);

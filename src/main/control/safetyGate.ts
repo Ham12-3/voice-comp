@@ -185,15 +185,19 @@ export class SafetyGate {
     if (looksLikeCardNumber(text)) {
       return { kind: 'block', reason: 'That looks like a card number. The user must type card details themselves.' };
     }
-    if (!ctx.lastClick) return { kind: 'allow' };
     // Field labels sit left of or above the field.
-    const boxes = await this.readAround(ctx.shot, ctx.lastClick, 260, 60);
-    const hit = fieldLabels(boxes ?? [], ctx.lastClick).find((b) => isSensitiveField(b.text));
+    const boxes = ctx.lastClick ? await this.readAround(ctx.shot, ctx.lastClick, 260, 60) : [];
+    const hit = ctx.lastClick ? fieldLabels(boxes ?? [], ctx.lastClick).find((b) => isSensitiveField(b.text)) : undefined;
     if (hit) {
       return {
         kind: 'block',
         reason: `The field looks like "${hit.text.trim().slice(0, 30)}". Passwords, card details and one-time codes must be typed by the user.`,
       };
+    }
+    // A new line in typed text presses Return, which can send: same check as the Return key.
+    if (/[\r\n]/.test(text)) {
+      const word = riskyNarration(ctx.narration);
+      if (word) return { kind: 'confirm', word, summary: `I'm about to type and press Return to ${word.replace(/ing$/, '')}` };
     }
     return { kind: 'allow' };
   }
