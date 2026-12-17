@@ -10,7 +10,7 @@ import { config } from '../config';
 import { createLogger } from '../logger';
 import { fitWithin, fitsAllModelTiers, screenToImage } from './coords';
 import { imageSize } from './imageSize';
-import type { ImageMediaType, ScreenPort, ScreenShot } from './types';
+import type { ImageMediaType, ImageOut, ScreenPort, ScreenShot } from './types';
 
 const log = createLogger('screen');
 
@@ -25,10 +25,12 @@ export class ScreenService implements ScreenPort {
     return systemPreferences.getMediaAccessStatus('screen') === 'granted';
   }
 
-  async capture(): Promise<ScreenShot> {
+  async capture(displayId?: number): Promise<ScreenShot> {
     const started = performance.now();
     const cursor = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursor);
+    const display =
+      (displayId !== undefined ? screen.getAllDisplays().find((d) => d.id === displayId) : undefined) ??
+      screen.getDisplayNearestPoint(cursor);
     const target = fitWithin(display.bounds.width, display.bounds.height, config.screen.maxLongEdge);
 
     const sources = await this.hideOverlay(() =>
@@ -71,6 +73,42 @@ export class ScreenService implements ScreenPort {
     });
     if (config.debug.saveScreenshots) void saveForDebug(shot);
     return shot;
+  }
+
+  async zoom(shot: ScreenShot, region: [number, number, number, number]): Promise<ImageOut> {
+    const display = screen.getAllDisplays().find((d) => d.id === shot.displayId);
+    if (!display) throw new Error('That display is no longer connected');
+    const [x0, y0, x1, y1] = region.map((v) => Math.round(v)) as [number, number, number, number];
+    const left = Math.max(0, Math.min(x0, x1));
+    const top = Math.max(0, Math.min(y0, y1));
+    const right = Math.min(shot.width, Math.max(x0, x1));
+    const bottom = Math.min(shot.height, Math.max(y0, y1));
+    if (right - left < 4 || bottom - top < 4) throw new Error('Zoom region is too small or outside the screen');
+
+    // Capture at the display's full physical resolution, then crop.
+    const physical = {
+      width: Math.round(display.bounds.width * display.scaleFactor),
+      height: Math.round(display.bounds.height * display.scaleFactor),
+    };
+    const sources = await this.hideOverlay(() =>
+      desktopCapturer.getSources({ types: ['screen'], thumbnailSize: physical }),
+    );
+    const source = sources.find((s) => s.display_id === String(display.id)) ?? (sources.length === 1 ? sources[0] : undefined);
+    if (!source || source.thumbnail.isEmpty()) throw new Error('Zoom capture failed');
+    const full = source.thumbnail;
+    const k = full.getSize().width / shot.width; // screenshot px -> full-res px
+    const crop = full.crop({
+      x: Math.round(left * k),
+      y: Math.round(top * k),
+      width: Math.round((right - left) * k),
+      height: Math.round((bottom - top) * k),
+    });
+    const c = crop.getSize();
+    const fit = Math.min(shot.width / c.width, shot.height / c.height);
+    const out = crop.resize({ width: Math.round(c.width * fit), height: Math.round(c.height * fit), quality: 'best' });
+    const { data, mediaType } = encode(out);
+    const size = imageSize(data) ?? out.getSize();
+    return { data, mediaType, width: size.width, height: size.height };
   }
 }
 

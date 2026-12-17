@@ -33,8 +33,22 @@ export interface ScreenShot {
   captureMs: number;
 }
 
+/** An image that is not a full screenshot (a zoom), so has no geometry of its own. */
+export interface ImageOut {
+  data: Buffer;
+  mediaType: ImageMediaType;
+  width: number;
+  height: number;
+}
+
 export interface ScreenPort {
   /** False when the app cannot capture (for example, no Screen Recording permission). */
   available(): boolean;
-  capture(): Promise<ScreenShot>;
+  /** The display under the cursor, or a given display (Do mode keeps to one). */
+  capture(displayId?: number): Promise<ScreenShot>;
+  /**
+   * A region of a screenshot at full resolution, scaled to fit the screenshot's
+   * own size. region is [x0, y0, x1, y1] in that screenshot's pixels.
+   */
+  zoom?(shot: ScreenShot, region: [number, number, number, number]): Promise<ImageOut>;
 }

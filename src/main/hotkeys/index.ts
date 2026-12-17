@@ -15,6 +15,8 @@ const log = createLogger('hotkeys');
 
 export interface HotkeyService {
   on(event: HotkeyEvent, listener: () => void): this;
+  /** Any other key the user presses (Do mode's takeover check). */
+  on(event: 'otherKey', listener: () => void): this;
   readonly running: boolean;
   start(): void;
   stop(): void;
@@ -73,7 +75,17 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
   }
 
   private startHook(): void {
-    uIOhook.on('keydown', (e) => this.detector.keyDown(e.keycode));
+    const own = new Set<number>([
+      UiohookKey.Ctrl,
+      UiohookKey.CtrlRight,
+      UiohookKey.Alt,
+      UiohookKey.AltRight,
+      UiohookKey.Escape,
+    ]);
+    uIOhook.on('keydown', (e) => {
+      this.detector.keyDown(e.keycode);
+      if (!own.has(e.keycode)) this.emit('otherKey');
+    });
     uIOhook.on('keyup', (e) => this.detector.keyUp(e.keycode));
     try {
       uIOhook.start();

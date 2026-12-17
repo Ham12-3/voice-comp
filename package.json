@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
+    "@jitsi/robotjs": "^0.6.24",
     "uiohook-napi": "^1.5.5",
     "ws": "^8.23.3"
   }

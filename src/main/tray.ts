@@ -9,6 +9,10 @@ export interface TrayActions {
   setDebugBorder(on: boolean): void;
   openPermissions(): void;
   runPointingTest(): void;
+  getMode(): 'auto' | 'guide' | 'do';
+  setMode(mode: 'auto' | 'guide' | 'do'): void;
+  isFastDo(): boolean;
+  setFastDo(on: boolean): void;
 }
 
 export class AppTray {
@@ -28,6 +32,32 @@ export class AppTray {
     const a = this.actions;
     const menu = Menu.buildFromTemplate([
       { label: 'Voice Buddy: idle', enabled: false },
+      { type: 'separator' },
+      { label: 'Mode', enabled: false },
+      ...(
+        [
+          ['auto', 'Auto (from what you say)'],
+          ['guide', 'Guide: point, never click'],
+          ['do', 'Do: take control'],
+        ] as const
+      ).map(([mode, label]) => ({
+        label,
+        type: 'radio' as const,
+        checked: a.getMode() === mode,
+        click: () => {
+          a.setMode(mode);
+          this.refresh();
+        },
+      })),
+      {
+        label: 'Fast Do mode (Haiku, less accurate)',
+        type: 'checkbox',
+        checked: a.isFastDo(),
+        click: (item) => {
+          a.setFastDo(item.checked);
+          this.refresh();
+        },
+      },
       { type: 'separator' },
       {
         label: 'Show buddy overlay',

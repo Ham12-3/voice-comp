@@ -69,6 +69,14 @@ async function start(): Promise<void> {
     },
     openPermissions: () => void panel.show(),
     runPointingTest: () => void pointingTest(),
+    getMode: () => config.mode.setting,
+    setMode: (mode) => {
+      config.mode.setting = mode;
+    },
+    isFastDo: () => config.do.fast,
+    setFastDo: (on) => {
+      config.do.fast = on;
+    },
   });
 
   await overlay.create();

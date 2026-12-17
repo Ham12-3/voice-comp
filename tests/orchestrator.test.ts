@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ChatHistory } from '../src/main/agent/history';
 import type { StreamOptions, StreamResult } from '../src/main/agent/claudeClient';
-import { Orchestrator, type LlmPort, type UiPort } from '../src/main/orchestrator';
+import type Anthropic from '@anthropic-ai/sdk';
+import type { AgentStepResult } from '../src/main/agent/claudeClient';
+import { DoTask, type DoLlm } from '../src/main/agent/doMode';
+import type { ModeSetting } from '../src/main/agent/router';
+import type { ExecAction } from '../src/main/control/executor';
+import { Orchestrator, type DoPort, type LlmPort, type UiPort } from '../src/main/orchestrator';
 import type { ScreenPort, ScreenShot } from '../src/main/screen/types';
 import type { TimingRecord } from '../src/main/timings';
 import type { SttCallbacks, SttClient, SttSession } from '../src/main/voice/stt/types';
@@ -98,7 +103,7 @@ class FakeScreen implements ScreenPort {
   }
 }
 
-function setup(withScreen = false) {
+function setup(withScreen = false, agent?: DoPort) {
   const screen = new FakeScreen();
   const stt = new FakeStt();
   const tts = new FakeTts();
@@ -115,6 +120,7 @@ function setup(withScreen = false) {
     stopAudio: () => log.push('stopAudio'),
     pointAt: (p, label) => log.push(`point:${Math.round(p.x)},${Math.round(p.y)}:${label}`),
     clearPoints: () => log.push('clearPoints'),
+    setControl: (state) => log.push(`control:${state}`),
   };
   let now = 0;
   const history = new ChatHistory(10);
@@ -126,6 +132,7 @@ function setup(withScreen = false) {
     history,
     timings: { write: (r) => timings.push(r) },
     ...(withScreen ? { screen } : {}),
+    ...(agent ? { agent } : {}),
     maxWords: 12,
     now: () => (now += 10),
   });
@@ -363,5 +370,220 @@ describe('Orchestrator in Guide mode', () => {
     const { o, log } = setup(true);
     o.hotkeyDown();
     expect(log[0]).toBe('clearPoints');
+  });
+});
+
+// ---------- Do mode ----------
+
+let toolIds = 0;
+const toolUse = (name: string, input: Record<string, unknown>) =>
+  ({ type: 'tool_use', id: `toolu_${++toolIds}`, name, input, toolset_name: 'computer' }) as unknown as Anthropic.ContentBlock;
+const say = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
+const step = (content: Anthropic.ContentBlock[], stopReason = 'tool_use'): AgentStepResult => ({
+  content,
+  stopReason,
+  inputTokens: 1,
+  outputTokens: 1,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+});
+
+class FakeAgent implements DoPort {
+  followUpMs = 60_000;
+  mode: ModeSetting = 'auto';
+  script: AgentStepResult[] = [];
+  calls = 0;
+  actions: ExecAction[] = [];
+  /** Hold every action until this resolves. */
+  hold: Promise<void> | undefined;
+  onTakeover: ((why: 'mouse' | 'keyboard') => void) | undefined;
+  watching = 0;
+  model() {
+    return 'fake-do-model';
+  }
+  setting() {
+    return this.mode;
+  }
+  newTask(shot: ScreenShot, request: string): DoTask {
+    const llm: DoLlm = {
+      step: async (o) => {
+        const r = this.script[this.calls++] ?? step([say('All done.')], 'end_turn');
+        for (const b of r.content) if (b.type === 'text') o.onText(b.text);
+        o.onBlockEnd?.();
+        return r;
+      },
+    };
+    const screen = new FakeScreen();
+    return new DoTask(
+      {
+        llm,
+        screen,
+        exec: {
+          run: async (a, signal) => {
+            this.actions.push(a);
+            if (this.hold) {
+              await Promise.race([
+                this.hold,
+                new Promise<void>((_, rej) => signal.addEventListener('abort', () => rej(new Error('Stopped')))),
+              ]);
+            }
+            return 'OK';
+          },
+          cursor: () => ({ x: 0, y: 0 }),
+        },
+        limits: { maxSteps: 40, maxMs: 300_000, maxImages: 80, settleMs: 0 },
+      },
+      shot,
+      request,
+    );
+  }
+  watchTakeover(cb: (why: 'mouse' | 'keyboard') => void) {
+    this.onTakeover = cb;
+    this.watching++;
+    return () => {
+      this.watching--;
+      this.onTakeover = undefined;
+    };
+  }
+  stopWatching() {
+    this.onTakeover = undefined;
+  }
+}
+
+function setupDo() {
+  const agent = new FakeAgent();
+  const rest = setup(true, agent);
+  rest.stt.transcript = 'Open TextEdit, make a new document and type hello world.';
+  return { ...rest, agent };
+}
+
+describe('Orchestrator in Do mode', () => {
+  it('routes a request to act to Do mode, narrates, acts and finishes', async () => {
+    const { o, agent, tts, llm, log, timings } = setupDo();
+    agent.script = [
+      step([say('Opening TextEdit now.'), toolUse('key', { text: 'super+space' }), toolUse('type', { text: 'TextEdit' })]),
+      step([say('Typing hello world.'), toolUse('type', { text: 'hello world' })]),
+      step([say('Done, I typed hello world.')], 'end_turn'),
+    ];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(30);
+
+    expect(llm.calls).toHaveLength(0); // no Guide call
+    expect(agent.actions.map((a) => a.kind)).toEqual(['key', 'type', 'type']);
+    expect(tts.sentences).toEqual(['Opening TextEdit now.', 'Typing hello world.', 'Done, I typed hello world.']);
+    expect(log).toContain('control:acting');
+    expect(log.filter((l) => l.startsWith('control:')).at(-1)).toBe('control:off');
+    expect(log.at(-1)).toBe('end:1');
+    expect(agent.watching).toBe(0);
+
+    o.audioFinished(1);
+    expect(timings[0]?.mode).toBe('do');
+    expect(timings[0]?.model).toBe('fake-do-model');
+    expect(timings[0]?.do?.outcome).toBe('done');
+    expect(timings[0]?.do?.steps).toHaveLength(3);
+    expect(JSON.stringify(timings[0])).not.toContain('base64');
+  });
+
+  it('still answers questions in Guide mode', async () => {
+    const { o, agent, stt, llm } = setupDo();
+    stt.transcript = 'Where do I change my wallpaper?';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(llm.calls).toHaveLength(1);
+    expect(agent.calls).toBe(0);
+  });
+
+  it('pauses when you take over, keeps the Stop button, and continues when you say so', async () => {
+    const { o, agent, stt, tts, log } = setupDo();
+    agent.script = [step([toolUse('type', { text: 'hello' }), toolUse('key', { text: 'Return' })])];
+    agent.hold = new Promise(() => undefined);
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(agent.actions).toHaveLength(1);
+
+    agent.onTakeover?.('mouse');
+    await flush();
+    expect(o.doTask?.status).toBe('paused');
+    expect(tts.sentences.at(-1)).toMatch(/^Paused, you have control/);
+    expect(log.filter((l) => l.startsWith('control:')).at(-1)).toBe('control:paused');
+    o.audioFinished(1);
+
+    agent.hold = undefined;
+    agent.script.push(step([say('Carrying on.')], 'end_turn'));
+    stt.transcript = 'Okay, continue';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(30);
+    expect(tts.sentences.at(-1)).toBe('Carrying on.');
+    expect(o.doTask?.status).toBe('finished');
+  });
+
+  it('Escape twice stops the task and removes the border', async () => {
+    const { o, agent, log } = setupDo();
+    agent.script = [step([toolUse('type', { text: 'hello' })])];
+    agent.hold = new Promise(() => undefined);
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    o.stopAll();
+    await flush();
+    expect(o.doTask).toBeUndefined();
+    expect(log).toContain('control:off');
+    expect(o.mode).toBe('idle');
+  });
+
+  it('saying stop ends a paused task', async () => {
+    const { o, agent, stt, tts } = setupDo();
+    agent.script = [step([toolUse('type', { text: 'hello' })])];
+    agent.hold = new Promise(() => undefined);
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    agent.onTakeover?.('keyboard');
+    await flush();
+    o.audioFinished(1);
+
+    stt.transcript = 'Stop';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(o.doTask).toBeUndefined();
+    expect(tts.sentences.at(-1)).toBe('Okay, stopped.');
+  });
+
+  it('pressing the hotkey while it acts pauses it, and your words go to the task', async () => {
+    const { o, agent, stt } = setupDo();
+    let finishAction!: () => void;
+    agent.hold = new Promise((r) => (finishAction = r));
+    agent.script = [step([toolUse('type', { text: 'Draft' }), toolUse('key', { text: 'Return' })])];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+
+    o.hotkeyDown(); // barge in
+    expect(o.doTask?.status).toBe('paused');
+    finishAction();
+    agent.hold = undefined;
+    agent.script.push(step([say('Shorter subject, done.')], 'end_turn'));
+    stt.transcript = 'Also make the subject line shorter';
+    o.hotkeyUp();
+    await flush(30);
+    // Only the action in progress ran; the next waited for your words.
+    expect(agent.actions.map((a) => a.kind)).toEqual(['type']);
+    expect(agent.calls).toBe(2);
+    expect(o.doTask?.status).toBe('finished');
+  });
+
+  it('asks for Screen Recording when it cannot see the screen', async () => {
+    const { o, screen, tts, agent } = setupDo();
+    screen.allowed = false;
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(agent.calls).toBe(0);
+    expect(tts.sentences.at(-1)).toMatch(/Screen Recording permission/);
   });
 });

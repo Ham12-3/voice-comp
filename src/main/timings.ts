@@ -11,8 +11,8 @@ export interface TimingRecord {
   ts: string;
   turnId: number;
   outcome: 'ok' | 'interrupted' | 'cancelled' | 'empty' | 'error';
-  /** guide: answered with a screenshot. chat: voice only. */
-  mode: 'guide' | 'chat';
+  /** guide: answered with a screenshot. chat: voice only. do: took control. */
+  mode: 'guide' | 'chat' | 'do';
   stt: string;
   tts: string;
   model: string;
@@ -22,6 +22,11 @@ export interface TimingRecord {
   screen?: { width: number; height: number; bytes: number; format: string; captureMs: number };
   /** How many points the buddy flew to. */
   points?: number;
+  /** Do mode: how the run ended and each Claude step (text only, no screenshots). */
+  do?: {
+    outcome: string;
+    steps: Array<{ llmMs: number; firstTextMs?: number; actionsMs: number; actions: string[]; cacheRead: number }>;
+  };
   error?: string;
 }
 

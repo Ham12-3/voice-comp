@@ -19,6 +19,7 @@ export const IPC = {
   buddyState: 'buddy:state',
   buddyPoint: 'buddy:point',
   buddyClearPoints: 'buddy:clear-points',
+  controlState: 'control:state',
   micStart: 'mic:start',
   micStop: 'mic:stop',
   audioPlay: 'audio:play',
@@ -29,7 +30,14 @@ export const IPC = {
   micError: 'mic:error',
   audioStarted: 'audio:started',
   audioFinished: 'audio:finished',
+  controlStop: 'control:stop',
 } as const;
+
+/** Do mode: acting shows the border and Stop button; paused keeps the button. */
+export type ControlState = 'off' | 'acting' | 'paused';
+
+/** The Stop button while Do mode has control, in overlay coordinates (bottom centre). */
+export const STOP_BUTTON = { width: 132, height: 40, bottomOffset: 110 } as const;
 
 /** Cursor position in the overlay window's own coordinates (DIPs). */
 export interface CursorPoint {
@@ -44,7 +52,7 @@ export interface PointTarget {
   label: string;
 }
 
-export type BuddyMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+export type BuddyMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'acting' | 'error';
 
 export interface BuddyState {
   mode: BuddyMode;
@@ -91,6 +99,10 @@ export interface BuddyApi {
     onState(cb: (s: BuddyState) => void): () => void;
     onPoint(cb: (p: PointTarget) => void): () => void;
     onClearPoints(cb: () => void): () => void;
+    /** Do mode has control: show the border and Stop button. */
+    onControl(cb: (state: ControlState) => void): () => void;
+    /** The Stop button was clicked. */
+    stop(): void;
   };
   mic: {
     onStart(cb: (t: TurnRef) => void): () => void;

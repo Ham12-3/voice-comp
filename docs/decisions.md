@@ -23,7 +23,7 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **Computer use toolset:** confirmed: `computer_toolset_20260801`, no beta header, 17 members, `toolset_name: "computer"` on every result, run actions in order and stop at the first failure. The later-action error text is exactly `Not executed: an earlier computer action in this turn failed.`
 - **Image limits:** 2,576 px long edge and 4,784 visual tokens. Images are rejected, not resized.
 - **The toolset's token overhead is not in the docs.** Measure it with `count_tokens` (M3).
-- **Screenshot pruning (M3):** on Haiku 5.5 and Sonnet 5.5, removing an old screenshot invalidates every later thinking block. Use the docs' pattern instead: keep the last 3 screenshots and prune in batches every ~25 turns. Set `prefix_mismatch_behavior: "drop_block"` and use `thinking: {type: "adaptive"}`. Use at most 4 cache breakpoints: one after the system prompt and tools, plus up to 3 on recent `tool_result`s.
+- **Screenshot pruning (M3, superseded: see M3 choices):** on Haiku 5.5 and Sonnet 5.5, removing an old screenshot invalidates every later thinking block. Use the docs' pattern instead: keep the last 3 screenshots and prune in batches every ~25 turns. Set `prefix_mismatch_behavior: "drop_block"` and use `thinking: {type: "adaptive"}`. Use at most 4 cache breakpoints: one after the system prompt and tools, plus up to 3 on recent `tool_result`s.
 - **Thinking:** Sonnet 5.5 cannot disable thinking. The nearest option is `{type: "between_tools"}`, at effort `high` or below. Haiku 5.5 defaults to effort `medium`. Thinking text is hidden by default; use `display: "summarized"` to see it.
 
 ## M1 choices
@@ -43,3 +43,18 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **Point timing:** a `[POINT]` tag belongs to the sentence it follows, or the sentence it sits inside. The buddy flies there when that sentence's audio starts. If the sentence is already playing when the tag finishes streaming, it flies at once.
 - **Varying text goes in the user message:** the screenshot size and pointer position are in the user message, not the system prompt, so the system prompt stays byte-identical for caching.
 - **PNG by default, for now:** PNG is 5 times larger than JPEG 80 (640 KB vs 130 KB at 1280×720), which costs upload time. The pointing test measures both; if JPEG is as accurate, switch `config.screen.format` to `jpeg` (planned for M5).
+
+## M3 choices
+
+- **Input library:** `@jitsi/robotjs` 0.6.24 (prebuilt N-API binaries for macOS arm64/x64 and Windows), behind `InputDriver`. Checked inside Electron on this Mac: it loads, and its cursor position matches Electron's exactly, so both use the same logical points. robotjs scrolls left for positive x on every OS, so the driver flips x.
+- **Model and thinking:** Sonnet 5.5 at effort `low` with `thinking: {type: "between_tools"}` (no extended thinking; its short progress notes come back as thinking blocks with text, and we speak them). Fast mode: Haiku 5.5 with thinking off. Effort is to be measured in M5.
+- **No screenshot pruning (differs from the spec's "keep the last 3"):** on Sonnet 5.5 and Haiku 5.5 any edit to earlier turns invalidates the thinking blocks after it and the prompt cache, so the history is append-only. Instead a task holds up to 80 screenshots (about 96k tokens at 1280×720, mostly cached), then ends and asks to start again. A 40-step run uses far fewer.
+- **Caching:** one breakpoint on the system prompt (it covers the toolset), plus one on the last block of each of the latest three user messages, moving forward each turn.
+- **Screenshot after each batch:** if a batch of actions changed the screen and did not end with a screenshot, a fresh screenshot (after 300 ms) is attached to the last result, so Claude sees the outcome without spending a turn on it. All screenshots come from the task's own display.
+- **zoom:** recaptures the display at full resolution, crops the region and scales it to fit 1280×720.
+- **Confirmations before M4:** the prompt tells Claude to stop and ask "Shall I go ahead?" (ending its turn) before sending, deleting, paying and the other risky steps. Your "yes" continues the task. M4 adds the `request_confirmation` tool and the risky-word check.
+- **Takeover:** while the agent acts, the cursor is polled every 100 ms; moving it more than 12 points from where the agent left it, or pressing any key other than the hotkey keys and Escape, pauses the task at once and cuts the current action short. Input during an action, or within 300 ms after it, is treated as the agent's own.
+- **Barge-in:** pressing the hotkey while it acts lets the current action finish, skips the rest of that batch (each skipped action is answered with an error saying the user paused), and sends your words as a new message. A request Claude had not answered yet is sent again with your words, so nothing is lost.
+- **Stop button:** bottom centre of the screen. The overlay takes clicks only while your own mouse is over the button and the agent is not moving it, so the agent's clicks always pass through. After a takeover the button stays (grey, "Stop task") until you continue or stop.
+- **Speech while acting:** each burst of narration gets its own TTS stream, played in order, so long silences between steps never time out a socket.
+- **Refusal fallbacks:** not enabled. `between_tools` is accepted only by Sonnet 5.5, so a fallback model would reject the same request; refusals are reported by voice instead.

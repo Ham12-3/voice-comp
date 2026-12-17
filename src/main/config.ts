@@ -70,6 +70,42 @@ export interface AppConfig {
     /** Most points Claude may make in one answer. */
     maxPoints: number;
   };
+  mode: {
+    /** auto picks from what you say; guide and do force a mode (tray menu). */
+    setting: 'auto' | 'guide' | 'do';
+  };
+  do: {
+    /** Sonnet for accurate clicks; the tray's "fast" choice uses Haiku. */
+    model: string;
+    fastModel: string;
+    fast: boolean;
+    effort: Effort;
+    maxTokens: number;
+    /** Claude turns per run before it stops and asks (spec: 40). */
+    maxSteps: number;
+    /** Time per run before it stops and asks (spec: 5 minutes). */
+    maxMinutes: number;
+    /** Screenshots and zooms per task; the API allows 100 images. */
+    maxImages: number;
+    /** Wait after actions before the screenshot that shows their result. */
+    settleMs: number;
+    /** A task that finished this recently still takes follow-ups ("yes"). */
+    followUpSeconds: number;
+  };
+  input: {
+    /** Mouse glide time, ms (spec: 120 to 200). 0 jumps. */
+    glideMs: number;
+    /** Characters per typing chunk; stop is checked between chunks. */
+    typeChunk: number;
+    /** Longest wait or key hold, seconds (spec: cap wait at 10). */
+    maxWaitS: number;
+  };
+  takeover: {
+    /** Mouse movement away from the agent's position that counts as you. */
+    tolerancePx: number;
+    graceMs: number;
+    pollMs: number;
+  };
   debug: {
     /** Write every screenshot to <userData>/logs/screenshots. Off by default. */
     saveScreenshots: boolean;
@@ -126,6 +162,31 @@ export const defaultConfig: AppConfig = {
   },
   guide: {
     maxPoints: 3,
+  },
+  mode: {
+    setting: 'auto',
+  },
+  do: {
+    model: 'claude-sonnet-5-5',
+    fastModel: 'claude-haiku-5-5',
+    fast: false,
+    effort: 'low',
+    maxTokens: 4096,
+    maxSteps: 40,
+    maxMinutes: 5,
+    maxImages: 80,
+    settleMs: 300,
+    followUpSeconds: 90,
+  },
+  input: {
+    glideMs: 150,
+    typeChunk: 8,
+    maxWaitS: 10,
+  },
+  takeover: {
+    tolerancePx: 12,
+    graceMs: 300,
+    pollMs: 100,
   },
   debug: {
     saveScreenshots: process.env['VOICE_BUDDY_SAVE_SCREENSHOTS'] === '1',

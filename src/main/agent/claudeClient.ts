@@ -35,6 +35,32 @@ export interface StreamResult {
   cacheReadTokens: number;
 }
 
+export type ThinkingMode = 'between_tools' | 'adaptive' | 'disabled';
+
+export interface AgentStepOptions {
+  model: string;
+  effort: 'low' | 'medium' | 'high';
+  thinking: ThinkingMode;
+  maxTokens: number;
+  system: string;
+  /** The whole task so far. Never edited, only appended to (preserved thinking). */
+  messages: Anthropic.MessageParam[];
+  signal: AbortSignal;
+  /** Spoken narration: text, and the progress notes between_tools returns as thinking text. */
+  onText(delta: string): void;
+  /** A text or thinking block ended: a good place to flush speech. */
+  onBlockEnd?(): void;
+}
+
+export interface AgentStepResult {
+  content: Anthropic.ContentBlock[];
+  stopReason: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 export class ClaudeClient {
   private client: Anthropic | undefined;
   private clientKey: string | undefined;
@@ -86,6 +112,47 @@ export class ClaudeClient {
     };
   }
 
+  /** One Do mode turn: Claude sees the history and answers with narration and actions. */
+  async agentStep(opts: AgentStepOptions): Promise<AgentStepResult> {
+    const thinking: Anthropic.ThinkingConfigParam =
+      opts.thinking === 'between_tools'
+        ? { type: 'between_tools' }
+        : opts.thinking === 'disabled'
+          ? { type: 'disabled' }
+          : { type: 'adaptive' };
+    const stream = this.get().messages.stream(
+      {
+        model: opts.model,
+        max_tokens: opts.maxTokens,
+        output_config: { effort: opts.effort },
+        thinking,
+        // The cache breakpoint on the system prompt covers the toolset before it.
+        system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
+        tools: [{ type: 'computer_toolset_20260801' }],
+        messages: withCacheMarkers(opts.messages),
+      },
+      { signal: opts.signal },
+    );
+    for await (const event of stream) {
+      if (event.type === 'content_block_delta') {
+        if (event.delta.type === 'text_delta') opts.onText(event.delta.text);
+        else if (event.delta.type === 'thinking_delta' && event.delta.thinking) opts.onText(event.delta.thinking);
+      } else if (event.type === 'content_block_stop') {
+        opts.onBlockEnd?.();
+      }
+    }
+    const final = await stream.finalMessage();
+    if (final.stop_reason === 'refusal') log.warn('refusal', { details: final.stop_details });
+    return {
+      content: final.content,
+      stopReason: final.stop_reason,
+      inputTokens: final.usage.input_tokens,
+      outputTokens: final.usage.output_tokens,
+      cacheReadTokens: final.usage.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: final.usage.cache_creation_input_tokens ?? 0,
+    };
+  }
+
   private get(): Anthropic {
     const key = this.getKey();
     if (!this.client || key !== this.clientKey) {
@@ -94,6 +161,27 @@ export class ClaudeClient {
     }
     return this.client;
   }
+}
+
+/**
+ * Cache breakpoints on the last block of the latest three user messages
+ * (plus the one on the system prompt: four in all, the API's limit). They
+ * advance each turn; the messages themselves are not changed.
+ */
+export function withCacheMarkers(messages: Anthropic.MessageParam[], count = 3): Anthropic.MessageParam[] {
+  const out = messages.slice();
+  let marked = 0;
+  for (let i = out.length - 1; i >= 0 && marked < count; i--) {
+    const m = out[i]!;
+    if (m.role !== 'user' || typeof m.content === 'string' || m.content.length === 0) continue;
+    const blocks = m.content.slice();
+    const last = blocks[blocks.length - 1]!;
+    if (last.type !== 'text' && last.type !== 'image' && last.type !== 'tool_result') continue;
+    blocks[blocks.length - 1] = { ...last, cache_control: { type: 'ephemeral' } };
+    out[i] = { ...m, content: blocks };
+    marked++;
+  }
+  return out;
 }
 
 function userContent(opts: StreamOptions): string | Anthropic.ContentBlockParam[] {

@@ -3,7 +3,7 @@
 // and owns the mic and speaker. In Guide mode it flies along an arc to the
 // things Claude points at, and stays there until the answer is over.
 
-import type { BuddyState, PointTarget } from '../../shared/ipc';
+import { STOP_BUTTON, type BuddyState, type ControlState, type PointTarget } from '../../shared/ipc';
 import { MicCapture } from '../audio/mic';
 import { PcmPlayer } from '../audio/playback';
 import { flightAt, planFlight, type Flight } from './flight';
@@ -121,7 +121,7 @@ function showPointLabel(): void {
 // ---------- state + caption ----------
 
 api.overlay.onState((s: BuddyState) => {
-  buddy.classList.remove('listening', 'thinking', 'speaking', 'error');
+  buddy.classList.remove('listening', 'thinking', 'speaking', 'acting', 'error');
   if (s.mode !== 'idle') buddy.classList.add(s.mode);
 
   if (s.mode === 'listening') releasePoint();
@@ -142,6 +142,26 @@ api.overlay.onState((s: BuddyState) => {
       fadeTimer = window.setTimeout(() => (caption.hidden = true), 300);
     }, CAPTION_LINGER_MS);
   }
+});
+
+// ---------- Do mode: "AI in control" ----------
+
+const controlBorder = document.getElementById('control-border') as HTMLDivElement;
+const stopButton = document.getElementById('stop-button') as HTMLButtonElement;
+const stopText = document.getElementById('stop-text') as HTMLSpanElement;
+// Main decides when the overlay takes clicks (only over this button, only
+// from you), so the position must match STOP_BUTTON exactly.
+stopButton.style.width = `${STOP_BUTTON.width}px`;
+stopButton.style.height = `${STOP_BUTTON.height}px`;
+stopButton.style.bottom = `${STOP_BUTTON.bottomOffset}px`;
+stopButton.style.marginLeft = `${-STOP_BUTTON.width / 2}px`;
+stopButton.addEventListener('click', () => api.overlay.stop());
+
+api.overlay.onControl((state: ControlState) => {
+  controlBorder.hidden = state !== 'acting';
+  stopButton.hidden = state === 'off';
+  stopButton.classList.toggle('paused', state === 'paused');
+  stopText.textContent = state === 'paused' ? 'Stop task' : 'Stop';
 });
 
 // ---------- mic ----------

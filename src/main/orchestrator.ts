@@ -8,12 +8,20 @@
 // sentence they follow, and the buddy flies there when that sentence starts
 // playing.
 //
+// Do mode (M3): when you ask it to do something, a DoTask takes control of
+// the mouse and keyboard and its narration is spoken as it works. Pressing the
+// hotkey pauses it after the current action and your words go to it; moving
+// the mouse or typing pauses it at once; Escape twice, the Stop button or
+// saying "stop" ends it.
+//
 // Everything it talks to is injected, so it is unit tested with fakes.
 
-import type { BuddyState } from '../shared/ipc';
+import type { BuddyState, ControlState } from '../shared/ipc';
 import type { ChatHistory } from './agent/history';
 import type { StreamOptions, StreamResult } from './agent/claudeClient';
+import type { DoOutcome, DoStepInfo, DoTask } from './agent/doMode';
 import { PointTagParser } from './agent/pointTags';
+import { routeRequest, type ModeSetting, type Route, type TaskState } from './agent/router';
 import { GUIDE_PROMPT, VOICE_CHAT_PROMPT, guideUserText } from './agent/prompts';
 import { imageToScreen } from './screen/coords';
 import type { Point, ScreenPort, ScreenShot } from './screen/types';
@@ -41,6 +49,22 @@ export interface UiPort {
   /** Fly the buddy to a global screen point. */
   pointAt(p: Point, label: string): void;
   clearPoints(): void;
+  /** Do mode: the "AI in control" border and Stop button. */
+  setControl(state: ControlState): void;
+}
+
+/** What the orchestrator needs to run Do mode. */
+export interface DoPort {
+  /** Model used for Do mode right now (for logs). */
+  model(): string;
+  setting(): ModeSetting;
+  newTask(shot: ScreenShot, request: string): DoTask;
+  /** Calls back once if the user moves the mouse or types. Returns a stop function. */
+  watchTakeover(onTakeover: (why: 'mouse' | 'keyboard') => void): () => void;
+  stopWatching(): void;
+  /** A finished task takes follow-ups ("yes, send it") for this long. */
+  followUpMs: number;
+  logAction?(text: string): void;
 }
 
 export interface OrchestratorDeps {
@@ -52,6 +76,8 @@ export interface OrchestratorDeps {
   timings: TimingSink;
   /** Without it (or without permission) the buddy answers by voice only. */
   screen?: ScreenPort;
+  /** Without it, every request is answered in Guide mode. */
+  agent?: DoPort;
   maxWords: number;
   maxPoints?: number;
   captureTimeoutMs?: number;
@@ -75,6 +101,7 @@ interface Turn {
   marks: Partial<Record<Mark, number>>;
   tokens?: TimingRecord['tokens'];
   screen?: TimingRecord['screen'];
+  doMode?: { outcome: string; steps: DoStepInfo[] };
   error?: string;
 }
 
@@ -99,6 +126,9 @@ interface Spoken {
 
 export class Orchestrator {
   private turn: Turn | undefined;
+  private task: DoTask | undefined;
+  /** Do runs still winding down; the border stays while any is active. */
+  private doRuns = 0;
   private nextId = 1;
   private readonly now: () => number;
 
@@ -120,6 +150,8 @@ export class Orchestrator {
     const current = this.turn;
     if (current && current.phase !== 'done') {
       if (current.phase === 'listening') return; // already listening
+      // A Do task finishes its current action, then waits for your words.
+      this.task?.pause('interrupt');
       this.stopTurn(current, 'interrupted', pressAt);
     }
     this.startTurn(pressAt);
@@ -143,13 +175,19 @@ export class Orchestrator {
     this.d.ui.setState({ mode: 'idle' });
   }
 
-  /** Escape twice: stop everything. */
+  /** Escape twice or the Stop button: stop everything, Do task included. */
   stopAll(): void {
     const t = this.turn;
-    if (!t || t.phase === 'done') return;
-    this.stopTurn(t, 'cancelled', this.now());
+    const hadTask = this.endTask();
+    if ((!t || t.phase === 'done') && !hadTask) return;
+    if (t && t.phase !== 'done') this.stopTurn(t, 'cancelled', this.now());
     this.d.ui.clearPoints();
     this.d.ui.setState({ mode: 'idle', caption: 'Stopped.', captionKind: 'notice' });
+  }
+
+  /** The Do task, if one is running or waiting for you. */
+  get doTask(): DoTask | undefined {
+    return this.task;
   }
 
   micFrame(pcm: Buffer): void {
@@ -270,7 +308,199 @@ export class Orchestrator {
 
     t.phase = 'responding';
     this.d.ui.setState({ mode: 'thinking', caption: t.user, captionKind: 'user' });
-    await this.respond(t);
+    const route: Route = this.d.agent
+      ? routeRequest(t.user, this.d.agent.setting(), this.taskState())
+      : 'guide';
+    if (route === 'stop') {
+      this.endTask();
+      await this.sayOnly(t, 'Okay, stopped.');
+    } else if (route === 'do' || route === 'continue') {
+      await this.runDo(t, route);
+    } else {
+      await this.respond(t);
+    }
+  }
+
+  // ---------- Do mode ----------
+
+  private taskState(): TaskState {
+    const task = this.task;
+    if (!task) return 'none';
+    if (task.status === 'paused') return 'paused';
+    if (task.status === 'finished' && task.idleFor() < (this.d.agent?.followUpMs ?? 0)) return 'awaiting';
+    if (task.status === 'running') return 'paused'; // being interrupted right now
+    this.task = undefined;
+    return 'none';
+  }
+
+  /** Stops and forgets the Do task. True if there was one. */
+  private endTask(): boolean {
+    const task = this.task;
+    if (!task) return false;
+    this.task = undefined;
+    task.stop();
+    this.d.agent?.stopWatching();
+    this.d.ui.setControl('off');
+    return true;
+  }
+
+  private async runDo(t: Turn, route: 'do' | 'continue'): Promise<void> {
+    const agent = this.d.agent!;
+    const { signal } = t.abort;
+    t.doMode = { outcome: 'started', steps: [] };
+    const shot = t.shot ? await withTimeout(t.shot, this.d.captureTimeoutMs ?? 1500) : undefined;
+    if (signal.aborted || this.turn !== t) return;
+
+    let task = this.task;
+    if (route === 'continue' && task && task.status !== 'stopped') {
+      task.addUserText(t.user, shot);
+    } else {
+      this.endTask();
+      if (!shot) {
+        t.doMode.outcome = 'no-screen';
+        await this.sayOnly(
+          t,
+          this.d.screen?.available()
+            ? "I couldn't capture the screen, so I can't do that."
+            : 'I need Screen Recording permission before I can do that.',
+        );
+        return;
+      }
+      task = agent.newTask(shot, t.user);
+      this.task = task;
+    }
+
+    const speech = this.speechFor(t);
+    this.doRuns++;
+    this.d.ui.setControl('acting');
+    let tookOver = false;
+    const unwatch = agent.watchTakeover(() => {
+      if (this.task !== task) return;
+      tookOver = true;
+      task.pause('takeover');
+    });
+
+    let outcome: DoOutcome | 'error' = 'done';
+    try {
+      outcome = await task.run({
+        say: (delta) => {
+          t.marks.firstToken ??= this.now();
+          speech.say(delta);
+        },
+        flush: () => speech.flush(),
+        onAction: (text) => {
+          agent.logAction?.(text);
+          if (!signal.aborted) this.d.ui.setState({ mode: 'acting' });
+        },
+        onStep: (info) => t.doMode?.steps.push(info),
+      });
+    } catch (err) {
+      outcome = 'error';
+      t.error = `llm: ${errMessage(err)}`;
+      this.log('do mode error', { err: errMessage(err) });
+      if (!signal.aborted) speech.line(this.d.llm.describeError(err));
+    } finally {
+      unwatch();
+      // A paused task keeps its Stop button until you continue or stop it.
+      if (--this.doRuns === 0) this.d.ui.setControl(this.task?.status === 'paused' ? 'paused' : 'off');
+    }
+    t.doMode.outcome = tookOver ? 'takeover' : outcome;
+    speech.flush();
+
+    if (!signal.aborted && this.turn === t) {
+      if (tookOver) speech.line('Paused, you have control. Say continue when you want me to go on.');
+      else if (outcome === 'limit') {
+        if (task.exhausted) {
+          this.endTask();
+          speech.line("This task has run too long for me to keep track. Let's start it again.");
+        } else speech.line("I've reached my step limit. Say continue to keep going, or stop.");
+      } else if (outcome === 'stopped') speech.line('Stopped.');
+    }
+    if (outcome === 'stopped' && this.task === task) this.task = undefined;
+
+    await speech.done();
+    if (signal.aborted || this.turn !== t) return;
+    this.d.ui.endAudio(t.id);
+  }
+
+  /** Speaks one line in this turn and ends it (no Claude call). */
+  private async sayOnly(t: Turn, text: string): Promise<void> {
+    const speech = this.speechFor(t);
+    speech.line(text);
+    t.reply = text;
+    await speech.done();
+    if (t.abort.signal.aborted || this.turn !== t) return;
+    this.d.ui.endAudio(t.id);
+  }
+
+  /**
+   * Speech for a turn that talks in bursts (Do mode): each burst of text gets
+   * its own TTS stream, played one after another, so a long silence between
+   * steps never times out a socket.
+   */
+  private speechFor(t: Turn): { say(delta: string): void; flush(): void; line(text: string): void; done(): Promise<void> } {
+    const { signal } = t.abort;
+    const tts = this.d.pickTts();
+    t.ttsName = tts.name;
+    const chunker = new SentenceChunker(this.d.maxWords);
+    let queue: AsyncQueue<string> | undefined;
+    let chain: Promise<void> = Promise.resolve();
+
+    const push = (sentence: string) => {
+      const text = toSpeech(sentence);
+      if (!text || signal.aborted) return;
+      t.marks.firstSentence ??= this.now();
+      if (!queue) {
+        const q = new AsyncQueue<string>();
+        queue = q;
+        chain = chain.then(() =>
+          tts
+            .speak(q, {
+              signal,
+              onAudio: (chunk) => {
+                if (signal.aborted) return;
+                t.marks.firstAudio ??= this.now();
+                this.d.ui.playAudio(t.id, chunk);
+              },
+              onSentenceAudio: (said) => {
+                if (signal.aborted) return;
+                t.spoken.push(said);
+                const mode = this.task?.status === 'running' ? 'acting' : 'speaking';
+                this.d.ui.setState({ mode, caption: t.spoken.slice(-2).join(' '), captionKind: 'assistant' });
+              },
+            })
+            .catch((err: unknown) => {
+              if (signal.aborted) return;
+              t.error ??= `tts: ${errMessage(err)}`;
+              this.log('tts error', { err: errMessage(err) });
+            }),
+        );
+      }
+      t.reply += (t.reply ? ' ' : '') + text;
+      queue.push(text);
+    };
+    const flush = () => {
+      for (const s of chunker.flush()) push(s);
+      queue?.end();
+      queue = undefined;
+      // Warm the next stream while the agent works.
+      tts.prepare?.();
+    };
+    return {
+      say: (delta) => {
+        for (const s of chunker.push(delta)) push(s);
+      },
+      flush,
+      line: (text) => {
+        flush();
+        push(text);
+        flush();
+      },
+      done: async () => {
+        flush();
+        await chain;
+      },
+    };
   }
 
   private async respond(t: Turn): Promise<void> {
@@ -458,12 +688,27 @@ export class Orchestrator {
       ts: new Date().toISOString(),
       turnId: t.id,
       outcome,
-      mode: t.screen ? 'guide' : 'chat',
+      mode: t.doMode ? 'do' : t.screen ? 'guide' : 'chat',
       stt: this.d.stt.name,
       tts: t.ttsName,
-      model: this.d.llm.model,
+      model: t.doMode && this.d.agent ? this.d.agent.model() : this.d.llm.model,
       ms,
     };
+    if (t.doMode) {
+      record.do = {
+        outcome: t.doMode.outcome,
+        steps: t.doMode.steps.map((st) => {
+          const step: NonNullable<TimingRecord['do']>['steps'][number] = {
+            llmMs: st.llmMs,
+            actionsMs: st.actionsMs,
+            actions: st.actions,
+            cacheRead: st.cacheReadTokens,
+          };
+          if (st.firstTextMs !== undefined) step.firstTextMs = st.firstTextMs;
+          return step;
+        }),
+      };
+    }
     if (t.tokens) record.tokens = t.tokens;
     if (t.screen) record.screen = t.screen;
     if (t.points) record.points = t.points;

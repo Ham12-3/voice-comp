@@ -6,6 +6,11 @@ import { app, ipcMain, type IpcMainEvent } from 'electron';
 import { join } from 'node:path';
 import { IPC, type BuddyState, type HotkeyState, type TurnRef } from '../shared/ipc';
 import { ClaudeClient, describeClaudeError } from './agent/claudeClient';
+import { DoTask } from './agent/doMode';
+import { DO_PROMPT } from './agent/prompts';
+import { InputExecutor } from './control/executor';
+import { createRobotDriver, SCROLL_UNITS_PER_CLICK } from './control/robotDriver';
+import { TakeoverDetector } from './control/takeoverDetector';
 import { ChatHistory } from './agent/history';
 import { config } from './config';
 import { createHotkeys, type HotkeyService } from './hotkeys';
@@ -51,6 +56,9 @@ export function createAssistant(
     stopAudio: () => send(IPC.audioStop),
     pointAt: (p, label) => overlay.pointAt(p, label),
     clearPoints: () => overlay.clearPoints(),
+    // The Stop button takes clicks only when the agent is not moving the mouse.
+    setControl: (state) =>
+      overlay.setControl(state, () => !executor.busy && executor.msSinceInput > config.takeover.graceMs),
   };
 
   const claude = new ClaudeClient(() => getSecret('anthropic'));
@@ -62,6 +70,17 @@ export function createAssistant(
     if (p === 'system') return systemTts;
     return getSecret('elevenlabs') ? elevenlabs : systemTts;
   };
+
+  const screenService = new ScreenService((fn) => overlay.withHidden(fn));
+  const executor = new InputExecutor(createRobotDriver(), {
+    glideMs: config.input.glideMs,
+    typeChunk: config.input.typeChunk,
+    scrollUnitsPerClick: SCROLL_UNITS_PER_CLICK,
+    maxWaitS: config.input.maxWaitS,
+  });
+  const takeover = new TakeoverDetector(executor, config.takeover);
+  let watchGen = 0;
+  const actionLog = createLogger('action');
 
   const orchestrator = new Orchestrator({
     stt: new DeepgramFluxClient(() => getSecret('deepgram')),
@@ -75,7 +94,58 @@ export function createAssistant(
     ui,
     history: new ChatHistory(config.llm.historyTurns),
     timings: new JsonlTimingSink(join(app.getPath('userData'), 'logs')),
-    screen: new ScreenService((fn) => overlay.withHidden(fn)),
+    screen: screenService,
+    agent: {
+      model: () => (config.do.fast ? config.do.fastModel : config.do.model),
+      setting: () => config.mode.setting,
+      followUpMs: config.do.followUpSeconds * 1000,
+      newTask: (shot, request) => {
+        const fast = config.do.fast;
+        const model = fast ? config.do.fastModel : config.do.model;
+        log.info('do task', { model });
+        return new DoTask(
+          {
+            llm: {
+              step: (o) =>
+                claude.agentStep({
+                  ...o,
+                  model,
+                  effort: config.do.effort,
+                  // Sonnet 5.5: no extended thinking, short spoken notes between
+                  // tools. Haiku 5.5 (fast): thinking off.
+                  thinking: model.startsWith('claude-sonnet-5-5') ? 'between_tools' : 'disabled',
+                  maxTokens: config.do.maxTokens,
+                  system: DO_PROMPT,
+                }),
+            },
+            screen: screenService,
+            exec: executor,
+            limits: {
+              maxSteps: config.do.maxSteps,
+              maxMs: config.do.maxMinutes * 60_000,
+              maxImages: config.do.maxImages,
+              settleMs: config.do.settleMs,
+            },
+          },
+          shot,
+          request,
+        );
+      },
+      watchTakeover: (cb) => {
+        const gen = ++watchGen;
+        // The agent's position from an earlier run is stale now.
+        executor.resetAgentPosition();
+        takeover.start((why) => {
+          log.info('takeover', { why });
+          cb(why);
+        });
+        return () => {
+          if (gen === watchGen) takeover.stop();
+        };
+      },
+      stopWatching: () => takeover.stop(),
+      logAction: (text) => actionLog.info(text),
+    },
     maxWords: config.chunker.maxWords,
     maxPoints: config.guide.maxPoints,
     captureTimeoutMs: config.screen.captureTimeoutMs,
@@ -105,6 +175,10 @@ export function createAssistant(
   ipcMain.on(IPC.micError, onMicError);
   ipcMain.on(IPC.audioStarted, onStarted);
   ipcMain.on(IPC.audioFinished, onFinished);
+  const onStop = (e: IpcMainEvent) => {
+    if (fromOverlay(e)) orchestrator.stopAll();
+  };
+  ipcMain.on(IPC.controlStop, onStop);
 
   const hotkeys = createHotkeys();
   hotkeys.on('down', () => {
@@ -120,6 +194,7 @@ export function createAssistant(
     orchestrator.hotkeyCancel();
   });
   hotkeys.on('escapeTwice', () => orchestrator.stopAll());
+  hotkeys.on('otherKey', () => takeover.keyPressed());
   hotkeys.start();
 
   return {
@@ -132,6 +207,8 @@ export function createAssistant(
       ipcMain.off(IPC.micError, onMicError);
       ipcMain.off(IPC.audioStarted, onStarted);
       ipcMain.off(IPC.audioFinished, onFinished);
+      ipcMain.off(IPC.controlStop, onStop);
+      orchestrator.stopAll();
     },
   };
 }

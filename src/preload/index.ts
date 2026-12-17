@@ -6,6 +6,7 @@ import {
   IPC,
   type BuddyApi,
   type BuddyState,
+  type ControlState,
   type CursorPoint,
   type HotkeyState,
   type PcmChunk,
@@ -53,6 +54,8 @@ const api: BuddyApi = {
     onState: (cb) => subscribe<BuddyState>(IPC.buddyState, cb),
     onPoint: (cb) => subscribe<PointTarget>(IPC.buddyPoint, cb),
     onClearPoints: (cb) => subscribeEmpty(IPC.buddyClearPoints, cb),
+    onControl: (cb) => subscribe<ControlState>(IPC.controlState, cb),
+    stop: () => ipcRenderer.send(IPC.controlStop),
   },
   mic: {
     onStart: (cb) => subscribe<TurnRef>(IPC.micStart, cb),

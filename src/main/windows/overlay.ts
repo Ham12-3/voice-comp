@@ -3,7 +3,7 @@
 // "AI in control" border and the Stop button.
 
 import { BrowserWindow, screen, type Display } from 'electron';
-import { IPC, type CursorPoint, type PointTarget } from '../../shared/ipc';
+import { IPC, STOP_BUTTON, type ControlState, type CursorPoint, type PointTarget } from '../../shared/ipc';
 import { config } from '../config';
 import { createLogger } from '../logger';
 import { loadPage, preloadPath } from './load';
@@ -21,6 +21,10 @@ export class Overlay {
   /** While pointing, stay on the pointed-at display until this time. */
   private pinnedUntil = 0;
   private hiders = 0;
+  private control = false;
+  private interactive = false;
+  /** False while the agent is moving the mouse, so its clicks pass through. */
+  private userMayClick: () => boolean = () => true;
 
   async create(): Promise<void> {
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -150,6 +154,14 @@ export class Overlay {
     this.win?.webContents.send(IPC.buddyClearPoints);
   }
 
+  /** Do mode: show the "AI in control" border and the Stop button. */
+  setControl(state: ControlState, userMayClick?: () => boolean): void {
+    if (userMayClick) this.userMayClick = userMayClick;
+    this.control = state !== 'off';
+    if (!this.control) this.setInteractive(false);
+    this.win?.webContents.send(IPC.controlState, state);
+  }
+
   setDebug(on: boolean): void {
     this.debug = on;
     this.win?.webContents.send(IPC.overlayDebug, on);
@@ -163,6 +175,13 @@ export class Overlay {
     this.stopTracking();
     this.win?.destroy();
     this.win = undefined;
+  }
+
+  private setInteractive(on: boolean): void {
+    const win = this.win;
+    if (on === this.interactive || !win || win.isDestroyed()) return;
+    this.interactive = on;
+    win.setIgnoreMouseEvents(!on, { forward: true });
   }
 
   private startTracking(): void {
@@ -181,6 +200,15 @@ export class Overlay {
     const cursor = screen.getCursorScreenPoint();
     const display = this.followCursorDisplay(false, cursor);
     const local = { x: cursor.x - display.bounds.x, y: cursor.y - display.bounds.y };
+    // The overlay takes clicks only over the Stop button, and only from you.
+    if (this.control) {
+      const b = display.bounds;
+      const left = (b.width - STOP_BUTTON.width) / 2;
+      const top = b.height - STOP_BUTTON.bottomOffset - STOP_BUTTON.height;
+      const over =
+        local.x >= left && local.x <= left + STOP_BUTTON.width && local.y >= top && local.y <= top + STOP_BUTTON.height;
+      this.setInteractive(over && this.userMayClick());
+    }
     if (this.lastSent && this.lastSent.x === local.x && this.lastSent.y === local.y) return;
     this.lastSent = local;
     win.webContents.send(IPC.overlayCursor, local);
