@@ -305,6 +305,7 @@ export function createAssistant(
     onHotkeyState('idle');
     if (!handsFree.active) orchestrator.hotkeyCancel();
   });
+  hotkeys.on('started', () => onHotkeyState('idle'));
   hotkeys.on('escapeTwice', () => orchestrator.stopAll());
   hotkeys.on('otherKey', () => takeover.keyPressed());
   hotkeys.on('enter', () => orchestrator.confirmKey());

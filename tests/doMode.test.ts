@@ -361,6 +361,37 @@ describe('routeRequest', () => {
     expect(routeRequest('Please type my address', 'auto', 'none')).toBe('do');
   });
 
+  it('hears a request to act however it is phrased', () => {
+    for (const said of [
+      'Um, open TextEdit and type hello world.',
+      'Hey buddy, open TextEdit.',
+      'So, open text edit, make a new document and type hello world.',
+      'Okay so open TextEdit.',
+      'I want you to open TextEdit and type hello world.',
+      "I'd like you to click the wallpaper button.",
+      'Could you go and open Safari?',
+      "Let's open Notes.",
+      'Go and click the blue button.',
+      'Change my wallpaper to the blue one.',
+      'Turn on dark mode.',
+    ]) {
+      expect(routeRequest(said, 'auto', 'none'), said).toBe('do');
+    }
+  });
+
+  it('keeps questions and how-to requests in Guide', () => {
+    for (const said of [
+      'How do I change my wallpaper?',
+      'Show me how to open TextEdit.',
+      'Help me understand this page.',
+      'Where can I find the wallpaper setting?',
+      'Explain what this button does.',
+      'I want to know what this icon is.',
+    ]) {
+      expect(routeRequest(said, 'auto', 'none'), said).toBe('guide');
+    }
+  });
+
   it('respects a forced mode', () => {
     expect(routeRequest('Open TextEdit', 'guide', 'none')).toBe('guide');
     expect(routeRequest('Where is the wallpaper setting?', 'do', 'none')).toBe('do');

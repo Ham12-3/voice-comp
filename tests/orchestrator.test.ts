@@ -557,6 +557,45 @@ describe('Orchestrator in Do mode', () => {
     expect(agent.calls).toBe(0);
   });
 
+  it('lets Claude hand a request the patterns missed over to Do mode', async () => {
+    const { o, agent, stt, llm, tts, timings } = setupDo();
+    stt.transcript = 'What I want you to do right now is that go to Chrome and search for hotels in London.';
+    llm.deltas = [' [D', 'O]'];
+    agent.script = [step([say('Opening Chrome.'), toolUse('key', { text: 'super+space' })]), step([say('Done.')], 'end_turn')];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(30);
+    expect(llm.calls).toHaveLength(1);
+    expect(llm.calls[0]!.system).toContain('reply with exactly [DO]');
+    expect(agent.calls).toBe(2);
+    expect(agent.logged).toContain('task: What I want you to do right now is that go to Chrome and search for hotels in London.');
+    // The tag is never spoken.
+    expect(tts.sentences).toEqual(['Opening Chrome.', 'Done.']);
+    o.audioFinished(1);
+    expect(timings[0]?.mode).toBe('do');
+  });
+
+  it('speaks a normal Guide answer that only starts like the tag', async () => {
+    const { o, agent, stt, llm, tts } = setupDo();
+    stt.transcript = 'What is this?';
+    llm.deltas = ['[', 'DOC files open in Pages.]', ' It is a document.'];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(10);
+    expect(agent.calls).toBe(0);
+    expect(tts.sentences.join(' ')).toContain('It is a document.');
+  });
+
+  it('does not offer the handoff when Guide mode is forced', async () => {
+    const { o, agent, stt, llm } = setupDo();
+    agent.mode = 'guide';
+    stt.transcript = 'What I want you to do is go to Chrome.';
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush(10);
+    expect(llm.calls[0]!.system).not.toContain('[DO]');
+  });
+
   it('pauses when you take over, keeps the Stop button, and continues when you say so', async () => {
     const { o, agent, stt, tts, log } = setupDo();
     agent.script = [step([toolUse('type', { text: 'hello' }), toolUse('key', { text: 'Return' })])];

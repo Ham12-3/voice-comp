@@ -22,7 +22,15 @@ import type { StreamOptions, StreamResult } from './agent/claudeClient';
 import type { DoOutcome, DoStepInfo, DoTask } from './agent/doMode';
 import { PointTagParser } from './agent/pointTags';
 import { routeRequest, type ModeSetting, type Route, type TaskState } from './agent/router';
-import { GUIDE_PROMPT, VOICE_CHAT_PROMPT, guideUserText, guideUserTextMulti, screenLabel } from './agent/prompts';
+import {
+  GUIDE_HANDOFF_PROMPT,
+  GUIDE_PROMPT,
+  HANDOFF_TAG,
+  VOICE_CHAT_PROMPT,
+  guideUserText,
+  guideUserTextMulti,
+  screenLabel,
+} from './agent/prompts';
 import { imageToScreen } from './screen/coords';
 import type { Point, ScreenInfo, ScreenPort, ScreenSet, ScreenShot } from './screen/types';
 import type { TimingKey, TimingRecord, TimingSink } from './timings';
@@ -381,7 +389,13 @@ export class Orchestrator {
     } else if (route === 'do' || route === 'continue' || route === 'approve' || route === 'decline') {
       await this.runDo(t, route);
     } else {
-      await this.respond(t);
+      // Auto mode with no task: Claude may hand a request to act over to Do mode.
+      const handoff = this.d.agent?.setting() === 'auto' && this.taskState() === 'none';
+      if ((await this.respond(t, handoff)) === 'handoff') {
+        this.log('guide handed the request to do mode');
+        t.reply = '';
+        await this.runDo(t, 'do');
+      }
     }
   }
 
@@ -600,7 +614,7 @@ export class Orchestrator {
     };
   }
 
-  private async respond(t: Turn): Promise<void> {
+  private async respond(t: Turn, allowHandoff = false): Promise<'handoff' | void> {
     const { signal } = t.abort;
     const set = t.screens ? await withTimeout(t.screens, this.d.captureTimeoutMs ?? 1500) : undefined;
     const shot = set?.shots[set.pointer];
@@ -650,13 +664,33 @@ export class Orchestrator {
         waiting.push(p);
       }
     };
+    // Hold back the start of the reply while it could still be the handoff tag.
+    let held = '';
+    let handoff: boolean | undefined = allowHandoff ? undefined : false;
     const onText = (delta: string) => {
+      if (handoff === undefined) {
+        held += delta;
+        const start = held.trimStart().toUpperCase();
+        if (start.length < HANDOFF_TAG.length && HANDOFF_TAG.startsWith(start)) return;
+        handoff = start.startsWith(HANDOFF_TAG);
+        if (handoff) return;
+        delta = held;
+        held = '';
+      }
+      if (handoff) return;
       for (const seg of tags.push(delta)) {
         if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
         else addPoint(seg.x, seg.y, seg.label, seg.screen);
       }
     };
     const finish = () => {
+      if (handoff) return;
+      if (held) {
+        const rest = held;
+        held = '';
+        handoff = false;
+        onText(rest);
+      }
       for (const seg of tags.flush()) {
         if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
         else addPoint(seg.x, seg.y, seg.label, seg.screen);
@@ -702,7 +736,7 @@ export class Orchestrator {
 
     try {
       const opts: StreamOptions = {
-        system: shot ? GUIDE_PROMPT : VOICE_CHAT_PROMPT,
+        system: !shot ? VOICE_CHAT_PROMPT : allowHandoff ? GUIDE_HANDOFF_PROMPT : GUIDE_PROMPT,
         history: this.d.history.messages(),
         user: !shot
           ? t.user
@@ -722,6 +756,11 @@ export class Orchestrator {
       const result = await this.d.llm.stream(opts);
       t.tokens = { input: result.inputTokens, output: result.outputTokens, cacheRead: result.cacheReadTokens };
       finish();
+      if (handoff) {
+        sentences.end();
+        await speaking;
+        return signal.aborted || this.turn !== t ? undefined : 'handoff';
+      }
       if (!toSpeech(t.reply)) emit("Sorry, I don't have an answer for that.");
     } catch (err) {
       if (signal.aborted) return;

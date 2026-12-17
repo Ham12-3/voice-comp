@@ -113,8 +113,26 @@ export function segmentWord(word: string, known: (w: string) => boolean): string
 }
 
 /** Rewrites words Kokoro does not know into ones it does. */
+/**
+ * Kokoro's tokenizer splits words on spaces and only knows plain sentence
+ * punctuation, so a quote or bracket stuck to a word ('"best') makes it skip
+ * the word. Keep letters, digits, apostrophes and , . ! ?; pauses become
+ * commas and anything else a space.
+ */
+export function cleanPunctuation(text: string): string {
+  return text
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/(^|[^A-Za-z])'|'(?![A-Za-z])/g, '$1 ')
+    .replace(/\s*(?:[:;\u2013\u2014]|\s-\s|\.{3}|\u2026)\s*/g, ', ')
+    .replace(/[^A-Za-z0-9',.!?\s]/g, ' ')
+    .replace(/\s+([,.!?])/g, '$1')
+    .replace(/,(\s*,)+/g, ',')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function prepareForKokoro(text: string, known: (w: string) => boolean): string {
-  return speakNumbers(text).replace(/[A-Za-z]+(?:'[A-Za-z]+)?/g, (word) => {
+  return cleanPunctuation(speakNumbers(text)).replace(/[A-Za-z]+(?:'[A-Za-z]+)?/g, (word) => {
     if (known(word.toLowerCase())) return word;
     // Short all-capital words (API, URL) are said letter by letter.
     if (/^[A-Z]{2,4}$/.test(word)) return [...word.toLowerCase()].join(' ');

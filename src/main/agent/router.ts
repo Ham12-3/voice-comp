@@ -26,12 +26,21 @@ const GUIDE = [
   /\bwhy\b/i,
 ];
 
+/** Things the agent can do on screen. */
+const VERB =
+  '(?:open|click|tap|type|write|press|close|go to|navigate(?: to)?|scroll|search(?: for)?|find|make|create|send|save|select|copy|paste|move|drag|fill(?: in| out)?|start|launch|switch(?: to)?|turn(?: on| off)?|set(?: up)?|rename|delete|empty|play|pause|maximi[sz]e|minimi[sz]e|quit|change|enable|disable|install|log ?in|sign ?in|add|remove|book|order|reply|download|upload|check|look up|put|bring up|pull up)';
+
+/** Spoken lead-ins people put before a command: "hey", "um", "so", "okay". */
+const LEAD = String.raw`(?:(?:hey|hi|so|um+|uh+|er+|erm|right|alright|all right|ok(?:ay)?|please|now|then|and|buddy|voice buddy|claude|go and|just)\b[\s,.!]*)*`;
+
 const DO = [
   /\b(?:do|handle|finish|complete|fix) (?:it|this|that) for me\b/i,
   /\bfor me\b/i,
   /\b(?:go ahead|take over|take control)\b/i,
-  /\b(?:can|could|would|will) you (?:please )?(?:open|click|type|write|press|close|go to|navigate|scroll|search|find|make|create|send|save|play|select|copy|paste|move|drag|fill|start|launch|switch|turn|set)\b/i,
-  /^(?:please |now |then |and |ok(?:ay)?,? )*(?:open|click|type|write|press|close|go to|navigate to|scroll|search for|make|create|save|select|copy|paste|move|drag|fill in|fill out|launch|start|switch to|turn on|turn off|set|rename|delete|empty|play|pause|maximi[sz]e|minimi[sz]e|quit)\b/i,
+  new RegExp(String.raw`\b(?:can|could|would|will) you (?:please )?(?:go and |just )?${VERB}\b`, 'i'),
+  new RegExp(String.raw`\b(?:i (?:want|need)|i'd like|i would like) you to (?:please )?(?:go and |just )?${VERB}\b`, 'i'),
+  new RegExp(String.raw`\b(?:let's|let us) ${VERB}\b`, 'i'),
+  new RegExp(String.raw`^${LEAD}${VERB}\b`, 'i'),
 ];
 
 const CONTINUE = /^(?:yes|yeah|yep|sure|ok(?:ay)?|go ahead|do it|continue|carry on|keep going|resume|proceed|go on|please do|that's (?:fine|right|correct))\b/i;

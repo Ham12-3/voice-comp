@@ -119,7 +119,7 @@ export class ScreenService implements ScreenPort {
     });
     if (shots.length === 0) throw new Error('The screen capture was empty. Check the Screen Recording permission.');
     const p = shots.findIndex((s) => s.displayId === pointer?.displayId);
-    log.debug('captured all', { screens: shots.map((s) => s.screen), ms: Math.round(performance.now() - started) });
+    log.debug('captured all', { screens: shots.map((s) => s.screen ?? 1), ms: Math.round(performance.now() - started) });
     return { shots, pointer: Math.max(0, p), screens: all };
   }
 

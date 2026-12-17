@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { numberToWords, prepareForKokoro, segmentWord, speakNumbers } from '../src/main/voice/tts/kokoroText';
+import { numberToWords, prepareForKokoro, segmentWord, speakNumbers, cleanPunctuation } from '../src/main/voice/tts/kokoroText';
 
 const LEX = new Set(
   'open text edit deep gram and then mail now the on your running mac phone check it costs about of price twelve dollars times nine is a b c d e f g h i j k l m n o p q r s t u v w x y z its'.split(' '),
@@ -55,5 +55,16 @@ describe('prepareForKokoro', () => {
   });
   it('turns numbers into words first', () => {
     expect(prepareForKokoro('It costs $12.', known)).toBe('It costs twelve dollars.');
+  });
+});
+
+describe('cleanPunctuation', () => {
+  it('drops quotes and brackets stuck to words, keeps sentence punctuation', () => {
+    expect(cleanPunctuation('It is the "best" pub in London.')).toBe('It is the best pub in London.');
+    expect(cleanPunctuation('Click “Save” (top right).')).toBe('Click Save top right.');
+    expect(cleanPunctuation("It's the user’s file, isn't it?")).toBe("It's the user's file, isn't it?");
+    expect(cleanPunctuation("the 'Wallpaper' item")).toBe('the Wallpaper item');
+    expect(cleanPunctuation('Two things: first — this; then that…')).toBe('Two things, first, this, then that,');
+    expect(cleanPunctuation('a well-known *bold* tip / note')).toBe('a well known bold tip note');
   });
 });

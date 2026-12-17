@@ -20,6 +20,8 @@ export interface HotkeyService {
   on(event: 'otherKey', listener: () => void): this;
   /** Return or Enter on its own (approves a pending confirmation). */
   on(event: 'enter', listener: () => void): this;
+  /** The hook started (it may wait for Accessibility first). */
+  on(event: 'started', listener: () => void): this;
   readonly running: boolean;
   /** Change the push-to-talk keys; takes effect at once. */
   setPreset(preset: HotkeyPreset): void;
@@ -83,7 +85,12 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
   }
 
   private startHook(): void {
+    let seenKey = false;
     uIOhook.on('keydown', (e) => {
+      if (!seenKey) {
+        seenKey = true;
+        log.info('the hotkey hook is receiving key presses');
+      }
       this.detector.keyDown(e.keycode);
       if (!this.own.has(e.keycode)) this.emit('otherKey');
       const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
@@ -94,6 +101,7 @@ class UiohookHotkeys extends EventEmitter implements HotkeyService {
       uIOhook.start();
       this.started = true;
       log.info(`hotkey hook started (hold ${config.hotkey.preset} to talk)`);
+      this.emit('started');
     } catch (err) {
       log.error('hotkey hook failed to start', { err: String(err) });
     }
