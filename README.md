@@ -5,7 +5,8 @@ A desktop voice buddy that lives next to your cursor. Hold a hotkey, talk, and i
 - Spec: [docs/PROMPT.md](docs/PROMPT.md)
 - Changes from the spec, and the docs we checked: [docs/decisions.md](docs/decisions.md)
 - Done: **M0** (skeleton and permissions). Checklist: [docs/M0-acceptance.md](docs/M0-acceptance.md)
-- Current milestone: **M1** (voice loop). Checklist: [docs/M1-acceptance.md](docs/M1-acceptance.md)
+- Done: **M1** (voice loop). Checklist: [docs/M1-acceptance.md](docs/M1-acceptance.md)
+- Current milestone: **M2** (Guide mode). Checklist: [docs/M2-acceptance.md](docs/M2-acceptance.md)
 
 ## API keys
 
@@ -40,7 +41,8 @@ npm run check
 src/main        Electron main process: app, tray, windows, permissions, IPC
   orchestrator.ts   the state machine (idle, listening, thinking, speaking)
   assistant.ts      wires providers, hotkey and overlay together
-  agent/            Claude client, prompts, history
+  agent/            Claude client, prompts, history, point tags
+  screen/           capture, coordinates, pointing test
   voice/            STT (Deepgram), TTS (ElevenLabs, macOS say), sentence chunker
   hotkeys/          push to talk and Escape twice (uiohook-napi)
 src/preload     Exposes a small typed API (window.buddy) to the renderers

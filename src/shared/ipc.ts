@@ -17,6 +17,8 @@ export const IPC = {
   overlayCursor: 'overlay:cursor',
   overlayDebug: 'overlay:debug',
   buddyState: 'buddy:state',
+  buddyPoint: 'buddy:point',
+  buddyClearPoints: 'buddy:clear-points',
   micStart: 'mic:start',
   micStop: 'mic:stop',
   audioPlay: 'audio:play',
@@ -33,6 +35,13 @@ export const IPC = {
 export interface CursorPoint {
   x: number;
   y: number;
+}
+
+/** Where the buddy should fly, in the overlay window's own coordinates. */
+export interface PointTarget {
+  x: number;
+  y: number;
+  label: string;
 }
 
 export type BuddyMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
@@ -80,6 +89,8 @@ export interface BuddyApi {
     onCursor(cb: (p: CursorPoint) => void): () => void;
     onDebug(cb: (on: boolean) => void): () => void;
     onState(cb: (s: BuddyState) => void): () => void;
+    onPoint(cb: (p: PointTarget) => void): () => void;
+    onClearPoints(cb: () => void): () => void;
   };
   mic: {
     onStart(cb: (t: TurnRef) => void): () => void;

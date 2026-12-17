@@ -16,7 +16,7 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **uiohook-napi 1.5.5:** prebuilt for darwin-arm64 and win32-x64, and gives global key down and key up. It is lightly maintained, with open reports of a macOS startup deadlock. It sits behind an interface. Fallback: a small native helper (CGEventTap on macOS, `WH_KEYBOARD_LL` on Windows). On macOS it needs Accessibility, and possibly Input Monitoring.
 - **Deepgram Flux:** `wss://api.deepgram.com/v2/listen`, model `flux-general-en`, `linear16` at 16 kHz in 80 ms chunks. Events arrive as `TurnInfo` (`StartOfTurn`, `EagerEndOfTurn`, `TurnResumed`, `EndOfTurn`). On push-to-talk release, send `ForceEndTurn`. We use a raw `ws` socket rather than the SDK, because the protocol is small and this keeps the frame path free of extra buffering.
 - **ElevenLabs:** `eleven_flash_v2_5` on `wss://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000`. Always set `model_id`, because the endpoint otherwise defaults to `eleven_multilingual_v2`. The newer `eleven_v4_turbo` works only on the dialogue WebSocket.
-- **sharp 0.35:** works in the Electron main process. Unpack it from asar when packaging.
+- **sharp:** not used. Electron's `desktopCapturer` already returns the screen scaled to the size we ask for, and `NativeImage` encodes PNG and JPEG, so a second native module would add packaging work for nothing. It can come back behind `ScreenService` if we need better resizing.
 
 ## Claude API notes for later milestones
 
@@ -35,3 +35,11 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **Barge-in history:** when interrupted, the history keeps only the sentences that had started playing, followed by "…".
 - **Offline voice:** macOS `say` renders each sentence to a WAV file in a temp folder, which is deleted afterwards. Windows SAPI comes in M6.
 - **Microphone:** only the overlay window may use it, and only for audio (a session permission handler enforces this).
+
+## M2 choices
+
+- **Screenshot size:** long edge 1280 px (1280×720 on a 16:9 display). That is about 1,200 visual tokens and inside every model tier's limits, so Claude never resizes it and its coordinates map straight back: `screen = display.origin + pixel / scale`.
+- **Hiding the overlay on macOS:** the overlay's opacity goes to 0 for the capture, plus 50 ms for the window server to redraw. Windows uses content protection instead.
+- **Point timing:** a `[POINT]` tag belongs to the sentence it follows, or the sentence it sits inside. The buddy flies there when that sentence's audio starts. If the sentence is already playing when the tag finishes streaming, it flies at once.
+- **Varying text goes in the user message:** the screenshot size and pointer position are in the user message, not the system prompt, so the system prompt stays byte-identical for caching.
+- **PNG by default, for now:** PNG is 5 times larger than JPEG 80 (640 KB vs 130 KB at 1280×720), which costs upload time. The pointing test measures both; if JPEG is as accurate, switch `config.screen.format` to `jpeg` (planned for M5).

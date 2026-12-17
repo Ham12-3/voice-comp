@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { IPC, type BuddyState, type HotkeyState, type TurnRef } from '../shared/ipc';
 import { ClaudeClient, describeClaudeError } from './agent/claudeClient';
 import { ChatHistory } from './agent/history';
-import { VOICE_CHAT_PROMPT } from './agent/prompts';
 import { config } from './config';
 import { createHotkeys, type HotkeyService } from './hotkeys';
 import { createLogger } from './logger';
 import { Orchestrator, type UiPort } from './orchestrator';
+import { ScreenService } from './screen/capture';
 import { getSecret } from './secrets';
 import { JsonlTimingSink } from './timings';
 import { DeepgramFluxClient } from './voice/stt/deepgram';
@@ -24,6 +24,7 @@ const log = createLogger('assistant');
 
 export interface Assistant {
   orchestrator: Orchestrator;
+  claude: ClaudeClient;
   hotkeys: HotkeyService;
   stop(): void;
 }
@@ -38,13 +39,18 @@ export function createAssistant(
   };
 
   const ui: UiPort = {
-    setState: (s: BuddyState) => send(IPC.buddyState, s),
+    setState: (s: BuddyState) => {
+      if (s.mode === 'idle' || s.mode === 'error') overlay.releaseSoon();
+      send(IPC.buddyState, s);
+    },
     micStart: (turnId) => send(IPC.micStart, { turnId } satisfies TurnRef),
     micStop: () => send(IPC.micStop),
     playAudio: (turnId, chunk) =>
       send(IPC.audioPlay, { turnId, sampleRate: chunk.sampleRate, pcm: chunk.pcm }),
     endAudio: (turnId) => send(IPC.audioEndOfStream, { turnId } satisfies TurnRef),
     stopAudio: () => send(IPC.audioStop),
+    pointAt: (p, label) => overlay.pointAt(p, label),
+    clearPoints: () => overlay.clearPoints(),
   };
 
   const claude = new ClaudeClient(() => getSecret('anthropic'));
@@ -69,8 +75,10 @@ export function createAssistant(
     ui,
     history: new ChatHistory(config.llm.historyTurns),
     timings: new JsonlTimingSink(join(app.getPath('userData'), 'logs')),
-    systemPrompt: VOICE_CHAT_PROMPT,
+    screen: new ScreenService((fn) => overlay.withHidden(fn)),
     maxWords: config.chunker.maxWords,
+    maxPoints: config.guide.maxPoints,
+    captureTimeoutMs: config.screen.captureTimeoutMs,
     log: (msg, data) => log.warn(msg, data),
   });
 
@@ -116,6 +124,7 @@ export function createAssistant(
 
   return {
     orchestrator,
+    claude,
     hotkeys,
     stop: () => {
       hotkeys.stop();

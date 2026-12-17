@@ -1,14 +1,16 @@
 // App entry: single instance, menu bar app, overlay + tray + panel, and the
 // voice assistant (hotkey -> STT -> Claude -> TTS).
 
-import { app, session, shell, type WebContents } from 'electron';
+import { app, dialog, session, shell, type WebContents } from 'electron';
 import { join } from 'node:path';
 import { IPC, type HotkeyState } from '../shared/ipc';
+import { describeClaudeError } from './agent/claudeClient';
 import { createAssistant, type Assistant } from './assistant';
 import { config } from './config';
 import { registerIpc } from './ipc';
 import { createLogger, initLogger } from './logger';
 import { getPermissionReport } from './permissions';
+import { describeReport, runPointingTest } from './screen/calibration';
 import { loadSecrets } from './secrets';
 import { AppTray } from './tray';
 import { Overlay } from './windows/overlay';
@@ -40,6 +42,23 @@ async function start(): Promise<void> {
 
   const overlay = new Overlay();
   const panel = new Panel();
+  let assistant: Assistant | undefined;
+  let testing = false;
+  const pointingTest = async () => {
+    if (testing || !assistant) return;
+    testing = true;
+    try {
+      const report = await runPointingTest(assistant.claude);
+      app.focus({ steal: true });
+      await dialog.showMessageBox({ type: 'info', message: 'Pointing test', detail: describeReport(report) });
+    } catch (err) {
+      log.error('pointing test failed', { err: String(err) });
+      app.focus({ steal: true });
+      dialog.showErrorBox('Pointing test failed', `${describeClaudeError(err)}\n\n${String(err)}`);
+    } finally {
+      testing = false;
+    }
+  };
   const tray = new AppTray({
     isOverlayVisible: () => overlay.isVisible(),
     setOverlayVisible: (on) => (on ? overlay.show() : overlay.hide()),
@@ -49,6 +68,7 @@ async function start(): Promise<void> {
       overlay.setDebug(on);
     },
     openPermissions: () => void panel.show(),
+    runPointingTest: () => void pointingTest(),
   });
 
   await overlay.create();
@@ -56,18 +76,20 @@ async function start(): Promise<void> {
   tray.create();
 
   let hotkeyState: HotkeyState = 'not-running';
-  const assistant: Assistant = createAssistant(overlay, (s) => {
+  assistant = createAssistant(overlay, (s) => {
     hotkeyState = s;
     panel.send(IPC.hotkeyState, s);
   });
-  hotkeyState = assistant.hotkeys.running ? 'idle' : 'not-running';
-  panel.onLoad(() => panel.send(IPC.hotkeyState, assistant.hotkeys.running ? hotkeyState : 'not-running'));
+  const hotkeys = assistant.hotkeys;
+  hotkeyState = hotkeys.running ? 'idle' : 'not-running';
+  panel.onLoad(() => panel.send(IPC.hotkeyState, hotkeys.running ? hotkeyState : 'not-running'));
 
   app.on('second-instance', () => void panel.show());
   // Tray app: closing windows does not quit.
   app.on('window-all-closed', () => undefined);
+  const running = assistant;
   app.on('will-quit', () => {
-    assistant.stop();
+    running.stop();
     overlay.destroy();
     tray.destroy();
   });

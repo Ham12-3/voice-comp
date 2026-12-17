@@ -9,6 +9,7 @@ import {
   type CursorPoint,
   type HotkeyState,
   type PcmChunk,
+  type PointTarget,
   type TurnRef,
 } from '../shared/ipc';
 import type { PermissionId, PermissionReport } from '../shared/permissions';
@@ -50,6 +51,8 @@ const api: BuddyApi = {
     onCursor: (cb) => subscribe<CursorPoint>(IPC.overlayCursor, cb),
     onDebug: (cb) => subscribe<boolean>(IPC.overlayDebug, cb),
     onState: (cb) => subscribe<BuddyState>(IPC.buddyState, cb),
+    onPoint: (cb) => subscribe<PointTarget>(IPC.buddyPoint, cb),
+    onClearPoints: (cb) => subscribeEmpty(IPC.buddyClearPoints, cb),
   },
   mic: {
     onStart: (cb) => subscribe<TurnRef>(IPC.micStart, cb),

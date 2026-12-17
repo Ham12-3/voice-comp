@@ -29,6 +29,11 @@ export class SentenceChunker {
     return out;
   }
 
+  /** True while part of a sentence is waiting for its end. */
+  get hasPendingText(): boolean {
+    return this.buffer.trim().length > 0;
+  }
+
   /** End of stream: returns whatever is left. */
   flush(): string[] {
     const piece = toSpeech(this.buffer);

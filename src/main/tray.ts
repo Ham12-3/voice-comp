@@ -8,6 +8,7 @@ export interface TrayActions {
   isDebugBorderOn(): boolean;
   setDebugBorder(on: boolean): void;
   openPermissions(): void;
+  runPointingTest(): void;
 }
 
 export class AppTray {
@@ -47,6 +48,10 @@ export class AppTray {
         },
       },
       { label: 'Permissions…', click: () => a.openPermissions() },
+      {
+        label: 'Developer',
+        submenu: [{ label: 'Run pointing test (10 Claude calls)…', click: () => a.runPointingTest() }],
+      },
       { type: 'separator' },
       { label: 'Quit Voice Buddy', accelerator: 'CommandOrControl+Q', click: () => app.quit() },
     ]);

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ChatHistory } from '../src/main/agent/history';
 import type { StreamOptions, StreamResult } from '../src/main/agent/claudeClient';
 import { Orchestrator, type LlmPort, type UiPort } from '../src/main/orchestrator';
+import type { ScreenPort, ScreenShot } from '../src/main/screen/types';
 import type { TimingRecord } from '../src/main/timings';
 import type { SttCallbacks, SttClient, SttSession } from '../src/main/voice/stt/types';
 import type { SpeakOptions, TtsClient } from '../src/main/voice/tts/types';
@@ -72,7 +73,33 @@ class FakeLlm implements LlmPort {
   }
 }
 
-function setup() {
+class FakeScreen implements ScreenPort {
+  allowed = true;
+  captures = 0;
+  fail = false;
+  available() {
+    return this.allowed;
+  }
+  async capture(): Promise<ScreenShot> {
+    this.captures++;
+    if (this.fail) throw new Error('capture broke');
+    // A 1920x1080 display at x=100, captured at 1280x720.
+    return {
+      data: Buffer.from('png'),
+      mediaType: 'image/png',
+      width: 1280,
+      height: 720,
+      displayId: 1,
+      bounds: { x: 100, y: 0, width: 1920, height: 1080 },
+      scale: 1280 / 1920,
+      cursor: { x: 5, y: 6 },
+      captureMs: 42,
+    };
+  }
+}
+
+function setup(withScreen = false) {
+  const screen = new FakeScreen();
   const stt = new FakeStt();
   const tts = new FakeTts();
   const llm = new FakeLlm();
@@ -86,6 +113,8 @@ function setup() {
     playAudio: (id) => log.push(`play:${id}`),
     endAudio: (id) => log.push(`end:${id}`),
     stopAudio: () => log.push('stopAudio'),
+    pointAt: (p, label) => log.push(`point:${Math.round(p.x)},${Math.round(p.y)}:${label}`),
+    clearPoints: () => log.push('clearPoints'),
   };
   let now = 0;
   const history = new ChatHistory(10);
@@ -96,11 +125,11 @@ function setup() {
     ui,
     history,
     timings: { write: (r) => timings.push(r) },
-    systemPrompt: 'sys',
+    ...(withScreen ? { screen } : {}),
     maxWords: 12,
     now: () => (now += 10),
   });
-  return { o, stt, tts, llm, states, log, timings, history };
+  return { o, stt, tts, llm, states, log, timings, history, screen };
 }
 
 describe('Orchestrator', () => {
@@ -230,5 +259,109 @@ describe('Orchestrator', () => {
     o.hotkeyDown();
     expect(o.mode).toBe('idle');
     expect(states.at(-1)).toMatchObject({ mode: 'error', caption: 'No Deepgram API key.' });
+  });
+});
+
+describe('Orchestrator in Guide mode', () => {
+  it('takes the screenshot on hotkey down and sends it with the question', async () => {
+    const { o, screen, llm, timings } = setup(true);
+    o.hotkeyDown();
+    expect(screen.captures).toBe(1);
+    o.hotkeyUp();
+    await flush();
+    const call = llm.calls[0]!;
+    expect(call.image?.mediaType).toBe('image/png');
+    expect(call.system).toContain('[POINT:x,y:short label]');
+    expect(call.user).toBe('Screenshot: 1280x720 pixels. The mouse pointer is at (5, 6).\nThe user said: What is 12 times 9?');
+    o.audioFinished(1);
+    expect(timings[0]?.mode).toBe('guide');
+    expect(timings[0]?.screen).toMatchObject({ width: 1280, height: 720, captureMs: 42 });
+    expect(timings[0]?.ms.pressToScreenshot).toBeDefined();
+  });
+
+  it('flies to each point when its sentence starts playing, mapped to screen coordinates', async () => {
+    const { o, llm, tts, log } = setup(true);
+    llm.deltas = [
+      'Open System Settings. [POINT:640,',
+      '360:Settings] Then click Wallpaper',
+      '. [POINT:0,0:Wallpaper] Done.',
+    ];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(tts.sentences).toEqual(['Open System Settings.', 'Then click Wallpaper.', 'Done.']);
+    const points = log.filter((l) => l.startsWith('point:'));
+    // (640, 360) in the screenshot is the centre of the display: x 100 + 960, y 540.
+    expect(points).toEqual(['point:1060,540:Settings', 'point:100,0:Wallpaper']);
+    // Sentence 1 was already playing when its tag finished streaming, so that
+    // point shows at once. The Wallpaper tag arrived before sentence 2 played,
+    // so it waits for sentence 2's audio and shows just before it.
+    const order = log.filter((l) => l.startsWith('point:') || l.startsWith('play:'));
+    expect(order).toEqual(['play:1', 'point:1060,540:Settings', 'point:100,0:Wallpaper', 'play:1', 'play:1']);
+    o.audioFinished(1);
+  });
+
+  it('attaches a tag inside a sentence to that sentence', async () => {
+    const { o, llm, log } = setup(true);
+    llm.deltas = ['Click the Save button [POINT:10,10:Save] at the top.'];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    const order = log.filter((l) => l.startsWith('point:') || l.startsWith('play:'));
+    // Shown as the sentence's audio starts.
+    expect(order).toEqual(['point:115,15:Save', 'play:1']);
+  });
+
+  it('caps points at three and ignores points off the screenshot', async () => {
+    const { o, llm, log, timings } = setup(true);
+    llm.deltas = ['A. [POINT:1,1:a] B. [POINT:9999,1:far] C. [POINT:2,2:c] D. [POINT:3,3:d] E. [POINT:4,4:e]'];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(log.filter((l) => l.startsWith('point:')).map((l) => l.split(':').at(-1))).toEqual(['a', 'c', 'd']);
+    o.audioFinished(1);
+    expect(timings[0]?.points).toBe(3);
+  });
+
+  it('never speaks the tags', async () => {
+    const { o, llm, tts, history } = setup(true);
+    llm.deltas = ['Here it is. [POINT:1,1:Dock]'];
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(tts.sentences).toEqual(['Here it is.']);
+    o.audioFinished(1);
+    expect(history.messages()[1]?.content).toBe('Here it is.');
+  });
+
+  it('answers by voice only when Screen Recording is not allowed', async () => {
+    const { o, screen, llm, timings } = setup(true);
+    screen.allowed = false;
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(screen.captures).toBe(0);
+    expect(llm.calls[0]?.image).toBeUndefined();
+    expect(llm.calls[0]?.system).toContain('You cannot see the screen');
+    o.audioFinished(1);
+    expect(timings[0]?.mode).toBe('chat');
+  });
+
+  it('still answers if the capture fails', async () => {
+    const { o, screen, llm, timings } = setup(true);
+    screen.fail = true;
+    o.hotkeyDown();
+    o.hotkeyUp();
+    await flush();
+    expect(llm.calls[0]?.image).toBeUndefined();
+    o.audioFinished(1);
+    expect(timings[0]?.outcome).toBe('ok');
+    expect(timings[0]?.error).toContain('screen');
+  });
+
+  it('clears old points when a new question starts', () => {
+    const { o, log } = setup(true);
+    o.hotkeyDown();
+    expect(log[0]).toBe('clearPoints');
   });
 });

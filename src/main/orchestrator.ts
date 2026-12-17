@@ -3,11 +3,20 @@
 // new event (hotkey, Escape twice, error) can cancel STT, Claude, TTS and
 // playback at once.
 //
+// Guide mode (M2): a screenshot is taken the moment the hotkey goes down, so
+// it is ready when you stop talking. Claude's [POINT...] tags are tied to the
+// sentence they follow, and the buddy flies there when that sentence starts
+// playing.
+//
 // Everything it talks to is injected, so it is unit tested with fakes.
 
 import type { BuddyState } from '../shared/ipc';
 import type { ChatHistory } from './agent/history';
 import type { StreamOptions, StreamResult } from './agent/claudeClient';
+import { PointTagParser } from './agent/pointTags';
+import { GUIDE_PROMPT, VOICE_CHAT_PROMPT, guideUserText } from './agent/prompts';
+import { imageToScreen } from './screen/coords';
+import type { Point, ScreenPort, ScreenShot } from './screen/types';
 import type { TimingKey, TimingRecord, TimingSink } from './timings';
 import { AsyncQueue } from './util/asyncQueue';
 import { SentenceChunker } from './voice/sentenceChunker';
@@ -29,6 +38,9 @@ export interface UiPort {
   playAudio(turnId: number, chunk: PcmOut): void;
   endAudio(turnId: number): void;
   stopAudio(): void;
+  /** Fly the buddy to a global screen point. */
+  pointAt(p: Point, label: string): void;
+  clearPoints(): void;
 }
 
 export interface OrchestratorDeps {
@@ -38,8 +50,11 @@ export interface OrchestratorDeps {
   ui: UiPort;
   history: ChatHistory;
   timings: TimingSink;
-  systemPrompt: string;
+  /** Without it (or without permission) the buddy answers by voice only. */
+  screen?: ScreenPort;
   maxWords: number;
+  maxPoints?: number;
+  captureTimeoutMs?: number;
   now?: () => number;
   log?: (msg: string, data?: unknown) => void;
 }
@@ -51,17 +66,21 @@ interface Turn {
   phase: Phase;
   abort: AbortController;
   stt?: SttSession;
+  shot?: Promise<ScreenShot | undefined>;
   ttsName: string;
   user: string;
   reply: string;
   spoken: string[];
+  points: number;
   marks: Partial<Record<Mark, number>>;
   tokens?: TimingRecord['tokens'];
+  screen?: TimingRecord['screen'];
   error?: string;
 }
 
 type Mark =
   | 'press'
+  | 'screenshot'
   | 'firstMicFrame'
   | 'release'
   | 'final'
@@ -70,6 +89,13 @@ type Mark =
   | 'firstAudio'
   | 'firstSound'
   | 'done';
+
+/** A sentence sent to TTS, with the points to show when it starts playing. */
+interface Spoken {
+  text: string;
+  points: Array<{ at: Point; label: string }>;
+  played: boolean;
+}
 
 export class Orchestrator {
   private turn: Turn | undefined;
@@ -122,6 +148,7 @@ export class Orchestrator {
     const t = this.turn;
     if (!t || t.phase === 'done') return;
     this.stopTurn(t, 'cancelled', this.now());
+    this.d.ui.clearPoints();
     this.d.ui.setState({ mode: 'idle', caption: 'Stopped.', captionKind: 'notice' });
   }
 
@@ -166,11 +193,35 @@ export class Orchestrator {
       user: '',
       reply: '',
       spoken: [],
+      points: 0,
       marks: { press: pressAt },
     };
     this.turn = t;
+    this.d.ui.clearPoints();
     this.d.ui.setState({ mode: 'listening', caption: 'Listening…', captionKind: 'user' });
     this.d.ui.micStart(t.id);
+
+    // Screenshot now, while the user talks, so it is ready on release.
+    if (this.d.screen?.available()) {
+      t.shot = this.d.screen.capture().then(
+        (shot) => {
+          t.marks.screenshot = this.now();
+          t.screen = {
+            width: shot.width,
+            height: shot.height,
+            bytes: shot.data.length,
+            format: shot.mediaType,
+            captureMs: shot.captureMs,
+          };
+          return shot;
+        },
+        (err: unknown) => {
+          t.error ??= `screen: ${errMessage(err)}`;
+          this.log('screenshot failed', { err: errMessage(err) });
+          return undefined;
+        },
+      );
+    }
 
     try {
       t.stt = this.d.stt.start({
@@ -211,8 +262,9 @@ export class Orchestrator {
     t.user = text.trim();
 
     if (!t.user) {
-      this.stopTurn(t, t.error ? 'error' : 'empty');
-      this.notice(t.error ? "I couldn't hear you. Check your Deepgram key and connection." : "I didn't catch that.");
+      const sttFailed = t.error?.startsWith('stt:');
+      this.stopTurn(t, sttFailed ? 'error' : 'empty');
+      this.notice(sttFailed ? "I couldn't hear you. Check your Deepgram key and connection." : "I didn't catch that.");
       return;
     }
 
@@ -223,11 +275,66 @@ export class Orchestrator {
 
   private async respond(t: Turn): Promise<void> {
     const { signal } = t.abort;
+    const shot = t.shot
+      ? await withTimeout(t.shot, this.d.captureTimeoutMs ?? 1500)
+      : undefined;
+    if (signal.aborted || this.turn !== t) return;
+    if (t.shot && !shot) this.log('answering without a screenshot');
+
     const sentences = new AsyncQueue<string>();
     const chunker = new SentenceChunker(this.d.maxWords);
-    const pushSentence = (s: string) => {
+    const tags = new PointTagParser();
+    const maxPoints = this.d.maxPoints ?? 3;
+    const queue: Spoken[] = [];
+    let waiting: Spoken['points'] = [];
+    let lastSent: Spoken | undefined;
+
+    const show = (p: Spoken['points'][number]) => {
+      if (!signal.aborted) this.d.ui.pointAt(p.at, p.label);
+    };
+    const emit = (text: string) => {
       t.marks.firstSentence ??= this.now();
-      sentences.push(s);
+      const s: Spoken = { text, points: waiting, played: false };
+      waiting = [];
+      queue.push(s);
+      lastSent = s;
+      sentences.push(text);
+    };
+    /** A tag goes with the sentence it follows, or the one it sits inside. */
+    const addPoint = (x: number, y: number, label: string) => {
+      if (!shot || t.points >= maxPoints) return;
+      const at = imageToScreen({ x, y }, shot);
+      if (!at) {
+        this.log('point outside the screenshot', { x, y, label });
+        return;
+      }
+      t.points++;
+      const p = { at, label };
+      if (!chunker.hasPendingText && lastSent) {
+        if (lastSent.played) show(p);
+        else lastSent.points.push(p);
+      } else {
+        waiting.push(p);
+      }
+    };
+    const onText = (delta: string) => {
+      for (const seg of tags.push(delta)) {
+        if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
+        else addPoint(seg.x, seg.y, seg.label);
+      }
+    };
+    const finish = () => {
+      for (const seg of tags.flush()) {
+        if (seg.type === 'text') for (const s of chunker.push(seg.text)) emit(s);
+        else addPoint(seg.x, seg.y, seg.label);
+      }
+      for (const s of chunker.flush()) emit(s);
+      // Points after the last sentence go with it.
+      if (waiting.length > 0) {
+        if (lastSent && !lastSent.played) lastSent.points.push(...waiting);
+        else waiting.forEach(show);
+        waiting = [];
+      }
     };
 
     const tts = this.d.pickTts();
@@ -243,9 +350,14 @@ export class Orchestrator {
           }
           this.d.ui.playAudio(t.id, chunk);
         },
-        onSentenceAudio: (s) => {
+        onSentenceAudio: (text) => {
           if (signal.aborted) return;
-          t.spoken.push(s);
+          t.spoken.push(text);
+          const s = queue.find((q) => !q.played && q.text === text);
+          if (s) {
+            s.played = true;
+            s.points.forEach(show);
+          }
           this.d.ui.setState({ mode: 'speaking', caption: t.spoken.join(' '), captionKind: 'assistant' });
         },
       })
@@ -256,27 +368,29 @@ export class Orchestrator {
       });
 
     try {
-      const result = await this.d.llm.stream({
-        system: this.d.systemPrompt,
+      const opts: StreamOptions = {
+        system: shot ? GUIDE_PROMPT : VOICE_CHAT_PROMPT,
         history: this.d.history.messages(),
-        user: t.user,
+        user: shot ? guideUserText(shot, t.user) : t.user,
         signal,
         onText: (delta) => {
           if (signal.aborted) return;
           t.marks.firstToken ??= this.now();
           t.reply += delta;
-          for (const s of chunker.push(delta)) pushSentence(s);
+          onText(delta);
         },
-      });
+      };
+      if (shot) opts.image = { data: shot.data, mediaType: shot.mediaType };
+      const result = await this.d.llm.stream(opts);
       t.tokens = { input: result.inputTokens, output: result.outputTokens, cacheRead: result.cacheReadTokens };
-      for (const s of chunker.flush()) pushSentence(s);
-      if (!t.reply.trim()) pushSentence("Sorry, I don't have an answer for that.");
+      finish();
+      if (!toSpeech(t.reply)) emit("Sorry, I don't have an answer for that.");
     } catch (err) {
       if (signal.aborted) return;
       t.error = `llm: ${errMessage(err)}`;
       this.log('llm error', { err: errMessage(err) });
-      for (const s of chunker.flush()) pushSentence(s);
-      pushSentence(this.d.llm.describeError(err));
+      finish();
+      emit(this.d.llm.describeError(err));
     } finally {
       sentences.end();
     }
@@ -297,7 +411,7 @@ export class Orchestrator {
     t.phase = 'done';
     const reply = toSpeech(t.reply) || t.spoken.join(' ');
     this.d.history.add({ user: t.user, assistant: reply });
-    this.writeTiming(t, t.error ? 'error' : 'ok');
+    this.writeTiming(t, t.error && !t.error.startsWith('screen:') ? 'error' : 'ok');
     this.d.ui.setState(reply ? { mode: 'idle', caption: reply, captionKind: 'assistant' } : { mode: 'idle' });
   }
 
@@ -332,6 +446,7 @@ export class Orchestrator {
       if (a !== undefined && b !== undefined) ms[key] = Math.round((b - a) * 10) / 10;
     };
     span('holdMs', m.press, m.release);
+    span('pressToScreenshot', m.press, m.screenshot);
     span('pressToFirstMicFrame', m.press, m.firstMicFrame);
     span('releaseToFinalTranscript', m.release, m.final);
     span('transcriptToFirstToken', m.final, m.firstToken);
@@ -343,12 +458,15 @@ export class Orchestrator {
       ts: new Date().toISOString(),
       turnId: t.id,
       outcome,
+      mode: t.screen ? 'guide' : 'chat',
       stt: this.d.stt.name,
       tts: t.ttsName,
       model: this.d.llm.model,
       ms,
     };
     if (t.tokens) record.tokens = t.tokens;
+    if (t.screen) record.screen = t.screen;
+    if (t.points) record.points = t.points;
     if (t.error) record.error = t.error;
     this.d.timings.write(record);
   }
@@ -364,4 +482,21 @@ export class Orchestrator {
 
 function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Resolves to undefined if p takes longer than ms. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
 }

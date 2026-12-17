@@ -11,17 +11,23 @@ export interface TimingRecord {
   ts: string;
   turnId: number;
   outcome: 'ok' | 'interrupted' | 'cancelled' | 'empty' | 'error';
+  /** guide: answered with a screenshot. chat: voice only. */
+  mode: 'guide' | 'chat';
   stt: string;
   tts: string;
   model: string;
   /** Milliseconds between stages; missing when a stage never happened. */
   ms: Partial<Record<TimingKey, number>>;
   tokens?: { input: number; output: number; cacheRead: number };
+  screen?: { width: number; height: number; bytes: number; format: string; captureMs: number };
+  /** How many points the buddy flew to. */
+  points?: number;
   error?: string;
 }
 
 export type TimingKey =
   | 'holdMs'
+  | 'pressToScreenshot'
   | 'pressToFirstMicFrame'
   | 'releaseToFinalTranscript'
   | 'transcriptToFirstToken'
@@ -48,7 +54,7 @@ export class JsonlTimingSink implements TimingSink {
   write(record: TimingRecord): void {
     const m = record.ms;
     log.info(
-      `turn ${record.turnId} ${record.outcome}: release->final ${fmt(m.releaseToFinalTranscript)}, ` +
+      `turn ${record.turnId} ${record.mode} ${record.outcome}: release->final ${fmt(m.releaseToFinalTranscript)}, ` +
         `->first token ${fmt(m.transcriptToFirstToken)}, release->first sound ${fmt(m.releaseToFirstSound)}`,
     );
     this.ready = this.ready.then(() =>

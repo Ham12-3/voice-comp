@@ -3,7 +3,7 @@
 // "AI in control" border and the Stop button.
 
 import { BrowserWindow, screen, type Display } from 'electron';
-import { IPC, type CursorPoint } from '../../shared/ipc';
+import { IPC, type CursorPoint, type PointTarget } from '../../shared/ipc';
 import { config } from '../config';
 import { createLogger } from '../logger';
 import { loadPage, preloadPath } from './load';
@@ -18,6 +18,9 @@ export class Overlay {
   private timer: NodeJS.Timeout | undefined;
   private lastSent: CursorPoint | undefined;
   private debug = config.overlay.debugBorder;
+  /** While pointing, stay on the pointed-at display until this time. */
+  private pinnedUntil = 0;
+  private hiders = 0;
 
   async create(): Promise<void> {
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -62,7 +65,7 @@ export class Overlay {
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     // Keeps the overlay out of screenshots. Windows only: on macOS 15+ it is
     // unreliable (and can show as a black box), so on macOS we will hide the
-    // overlay while each screenshot is taken instead (M2).
+    // overlay while each screenshot is taken instead (withHidden).
     if (isWin) win.setContentProtection(true);
 
     win.webContents.on('did-finish-load', () => {
@@ -98,6 +101,53 @@ export class Overlay {
 
   hide(): void {
     this.win?.hide();
+  }
+
+  /**
+   * Runs fn with the overlay invisible, so screenshots never show the buddy.
+   * Windows uses content protection instead, so it skips this.
+   */
+  async withHidden<T>(fn: () => Promise<T>): Promise<T> {
+    const win = this.win;
+    if (isWin || !win || win.isDestroyed() || !win.isVisible()) return fn();
+    this.hiders++;
+    win.setOpacity(0);
+    try {
+      await new Promise((r) => setTimeout(r, config.screen.hideSettleMs));
+      return await fn();
+    } finally {
+      if (--this.hiders === 0 && !win.isDestroyed()) win.setOpacity(1);
+    }
+  }
+
+  /** Flies the buddy to a global screen point and shows a label there. */
+  pointAt(global: { x: number; y: number }, label: string): void {
+    const win = this.win;
+    if (!win || win.isDestroyed()) return;
+    const display = screen.getDisplayNearestPoint({ x: Math.round(global.x), y: Math.round(global.y) });
+    if (display.id !== this.displayId) {
+      this.displayId = display.id;
+      win.setBounds(display.bounds);
+      this.lastSent = undefined;
+    }
+    this.pinnedUntil = Date.now() + 15_000;
+    const target: PointTarget = {
+      x: global.x - display.bounds.x,
+      y: global.y - display.bounds.y,
+      label: label.slice(0, 60),
+    };
+    win.webContents.send(IPC.buddyPoint, target);
+  }
+
+  /** The answer is over: follow the cursor's display again shortly. */
+  releaseSoon(): void {
+    if (this.pinnedUntil > 0) this.pinnedUntil = Math.min(this.pinnedUntil, Date.now() + 4000);
+  }
+
+  /** Back to following the cursor. */
+  clearPoints(): void {
+    this.pinnedUntil = 0;
+    this.win?.webContents.send(IPC.buddyClearPoints);
   }
 
   setDebug(on: boolean): void {
@@ -140,6 +190,9 @@ export class Overlay {
   private followCursorDisplay(force: boolean, cursor = screen.getCursorScreenPoint()): Display {
     const display = screen.getDisplayNearestPoint(cursor);
     const win = this.win;
+    if (!force && Date.now() < this.pinnedUntil) {
+      return screen.getAllDisplays().find((d) => d.id === this.displayId) ?? display;
+    }
     if (win && !win.isDestroyed() && (force || display.id !== this.displayId)) {
       this.displayId = display.id;
       win.setBounds(display.bounds);

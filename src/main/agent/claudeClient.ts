@@ -11,10 +11,19 @@ import type { ChatMessage } from './history';
 const log = createLogger('claude');
 const WARM_EVERY_MS = 30_000;
 
+export interface ImageInput {
+  data: Buffer;
+  mediaType: 'image/png' | 'image/jpeg';
+}
+
 export interface StreamOptions {
   system: string;
   history: ChatMessage[];
   user: string;
+  /** Sent before the user text, as Anthropic recommends for images. */
+  image?: ImageInput;
+  /** Overrides config.llm.guideModel (used by the pointing test). */
+  model?: string;
   signal: AbortSignal;
   onText(delta: string): void;
 }
@@ -53,11 +62,11 @@ export class ClaudeClient {
   async stream(opts: StreamOptions): Promise<StreamResult> {
     const stream = this.get().messages.stream(
       {
-        model: config.llm.guideModel,
+        model: opts.model ?? config.llm.guideModel,
         max_tokens: config.llm.maxTokens,
         output_config: { effort: config.llm.effort },
         system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
-        messages: [...opts.history, { role: 'user', content: opts.user }],
+        messages: [...opts.history, { role: 'user', content: userContent(opts) }],
       },
       { signal: opts.signal },
     );
@@ -85,6 +94,21 @@ export class ClaudeClient {
     }
     return this.client;
   }
+}
+
+function userContent(opts: StreamOptions): string | Anthropic.ContentBlockParam[] {
+  if (!opts.image) return opts.user;
+  return [
+    {
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: opts.image.mediaType,
+        data: opts.image.data.toString('base64'),
+      },
+    },
+    { type: 'text', text: opts.user },
+  ];
 }
 
 /** A short, speakable explanation of an API failure. */

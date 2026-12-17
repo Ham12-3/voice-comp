@@ -55,6 +55,25 @@ export interface AppConfig {
     /** Split a long sentence after about this many words. */
     maxWords: number;
   };
+  screen: {
+    /** Long edge of the screenshot sent to Claude, px. */
+    maxLongEdge: number;
+    /** PNG for accuracy; JPEG is smaller. The pointing test compares both. */
+    format: 'png' | 'jpeg';
+    jpegQuality: number;
+    /** Wait this long for the screenshot before answering without it. */
+    captureTimeoutMs: number;
+    /** After hiding the overlay, let the window server redraw before capturing. */
+    hideSettleMs: number;
+  };
+  guide: {
+    /** Most points Claude may make in one answer. */
+    maxPoints: number;
+  };
+  debug: {
+    /** Write every screenshot to <userData>/logs/screenshots. Off by default. */
+    saveScreenshots: boolean;
+  };
 }
 
 export const defaultConfig: AppConfig = {
@@ -97,6 +116,19 @@ export const defaultConfig: AppConfig = {
   },
   chunker: {
     maxWords: 12,
+  },
+  screen: {
+    maxLongEdge: 1280,
+    format: 'png',
+    jpegQuality: 80,
+    captureTimeoutMs: 1500,
+    hideSettleMs: 50,
+  },
+  guide: {
+    maxPoints: 3,
+  },
+  debug: {
+    saveScreenshots: process.env['VOICE_BUDDY_SAVE_SCREENSHOTS'] === '1',
   },
 };
 
