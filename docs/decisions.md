@@ -68,3 +68,12 @@ Changes to the original spec (`docs/PROMPT.md`), agreed on 2026-12-17, with the 
 - **Password rule backup:** `type` is blocked when the clicked field's label (inside it, left of it on the same row, or just above it) says Password, PIN, Card number, CVV, Verification code and similar, or when the text passes the Luhn check as a card number. The error tells Claude to ask you.
 - **Approving:** only a clear yes approves; anything else declines and goes to Claude as your words. Enter approves for 2 minutes after the question.
 - **Action log:** `<userData>/logs/actions.jsonl` plus the last 500 entries in memory for the panel's Action log section (refreshed every 2 s while open). Text only.
+
+## M5 choices
+
+- **Keep-alive:** the Anthropic SDK now uses an `undici` `Agent` with a 60 s keep-alive (`undici` pinned to 7.30.4, the version inside Electron 45's Node). Measured with unauthenticated requests: before, every request after more than 4 s idle opened a new connection; after, the connection was reused after 30 s idle. `warm()` re-runs if the connection has been idle 20 s.
+- **Guide thinking off by default:** `disabled` on Haiku 5.5, `between_tools` on Sonnet 5.5 (it rejects `disabled`), and left unset on Opus or Fable models (they cannot turn it off). `llm.thinking: 'adaptive'` brings it back. The speed test reports pointing error for both, so this can be reversed on evidence.
+- **PNG stays the default for now:** JPEG is a fifth of the size (162 KB versus 776 KB as sent), but the spec asks for "no accuracy loss", which only the speed or pointing test with your key can show. A menu toggle switches it at once.
+- **Speed test, not a benchmark harness:** one menu item measures each stage separately (TLS connects, encoding, Deepgram with macOS-voice audio streamed in real time, Claude Guide and Do cells, ElevenLabs cold and warm) and adds the stages up against the budget. The stages run one at a time so they don't slow each other down.
+- **ElevenLabs `auto_mode` not used:** we already send whole sentences with `flush: true`, which starts generation at once; `auto_mode` addresses partial-text chunking we don't do.
+- **Not done, possible next steps:** uploading the screenshot through the Files API on key-down would take the upload off the critical path, but keeps a copy on Anthropic's servers until deleted, so it waits for your call. Deepgram's slow connection could be hidden by holding one open between questions, but its idle timeout and billing for open connections aren't documented, so it stays opened on key-down.

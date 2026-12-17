@@ -12,10 +12,14 @@ export const IPC = {
   secretsStatus: 'secrets:status',
   secretsSet: 'secrets:set',
   actionsList: 'actions:list',
+  speedSummary: 'speed:summary',
+  speedRun: 'speed:run',
   actionsOpenFile: 'actions:open-file',
   // main -> panel (send)
   hotkeyState: 'hotkey:state',
   panelShowLog: 'panel:show-log',
+  speedProgress: 'speed:progress',
+  panelShowSpeed: 'panel:show-speed',
   // main -> overlay (send)
   overlayCursor: 'overlay:cursor',
   overlayDebug: 'overlay:debug',
@@ -35,6 +39,31 @@ export const IPC = {
   audioFinished: 'audio:finished',
   controlStop: 'control:stop',
 } as const;
+
+/** Latency of one interaction, in ms, by spec section 10 stage. */
+export interface SpeedMs {
+  releaseToFinal?: number;
+  transcriptToFirstToken?: number;
+  sentenceToAudio?: number;
+  releaseToFirstSound?: number;
+  /** Median Do mode step (Claude plus the actions and screenshot). */
+  doStep?: number;
+}
+
+export interface SpeedRow {
+  ts: string;
+  mode: string;
+  outcome: string;
+  ms: SpeedMs;
+}
+
+export interface SpeedSummary {
+  rows: SpeedRow[];
+  medians: SpeedMs;
+  budget: Required<SpeedMs>;
+  /** The last speed test's report as text, if one ran. */
+  lastTest?: string;
+}
 
 export type ActionLogKind =
   | 'task'
@@ -113,6 +142,14 @@ export interface BuddyApi {
   };
   app: {
     relaunch(): Promise<void>;
+  };
+  speed: {
+    summary(): Promise<SpeedSummary>;
+    /** Asks for confirmation in main, then runs the speed test. */
+    run(): Promise<void>;
+    onProgress(cb: (text: string) => void): () => void;
+    /** The tray asked to show the speed section. */
+    onShow(cb: () => void): () => void;
   };
   actions: {
     list(): Promise<ActionLogEntry[]>;

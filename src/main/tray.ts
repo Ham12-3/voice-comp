@@ -10,6 +10,10 @@ export interface TrayActions {
   openPermissions(): void;
   openActionLog(): void;
   runPointingTest(): void;
+  runSpeedTest(): void;
+  isJpeg(): boolean;
+  setJpeg(on: boolean): void;
+  openSpeed(): void;
   getMode(): 'auto' | 'guide' | 'do';
   setMode(mode: 'auto' | 'guide' | 'do'): void;
   isFastDo(): boolean;
@@ -59,6 +63,15 @@ export class AppTray {
           this.refresh();
         },
       },
+      {
+        label: 'Smaller screenshots (JPEG, faster upload)',
+        type: 'checkbox',
+        checked: a.isJpeg(),
+        click: (item) => {
+          a.setJpeg(item.checked);
+          this.refresh();
+        },
+      },
       { type: 'separator' },
       {
         label: 'Show buddy overlay',
@@ -82,7 +95,11 @@ export class AppTray {
       { label: 'Action log…', click: () => a.openActionLog() },
       {
         label: 'Developer',
-        submenu: [{ label: 'Run pointing test (10 Claude calls)…', click: () => a.runPointingTest() }],
+        submenu: [
+          { label: 'Speed (last 20)…', click: () => a.openSpeed() },
+          { label: 'Run speed test (about 24 Claude calls)…', click: () => a.runSpeedTest() },
+          { label: 'Run pointing test (10 Claude calls)…', click: () => a.runPointingTest() },
+        ],
       },
       { type: 'separator' },
       { label: 'Quit Voice Buddy', accelerator: 'CommandOrControl+Q', click: () => app.quit() },

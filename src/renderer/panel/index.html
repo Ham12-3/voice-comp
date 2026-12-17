@@ -48,6 +48,31 @@
       <p class="sub">Stored encrypted on this Mac. They never leave the app except to call each service.</p>
       <ul id="key-list"></ul>
 
+      <h2 id="speed-heading">Speed</h2>
+      <p class="sub">Your last 20 questions against the speed targets, newest first. Green is on target.</p>
+      <div class="card speed-card">
+        <table id="speed-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Mode</th>
+              <th title="Key release to final transcript">Heard</th>
+              <th title="Transcript to first Claude token">Claude</th>
+              <th title="First sentence to first audio">Voice</th>
+              <th title="Key release to first sound">Total</th>
+              <th title="Median Do mode step">Do step</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <p id="speed-empty" class="note">No questions yet. Hold Control + Option and ask something.</p>
+      </div>
+      <div class="log-actions">
+        <span id="speed-progress" class="note"></span>
+        <button id="speed-run-btn" type="button" class="secondary">Run speed test…</button>
+      </div>
+      <pre id="speed-report" hidden></pre>
+
       <h2 id="log-heading">Action log</h2>
       <p class="sub">Everything Do mode did and every safety check, newest first. Text only; screenshots are never saved.</p>
       <div class="card log-card">

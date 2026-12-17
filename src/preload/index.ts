@@ -5,6 +5,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import {
   IPC,
   type ActionLogEntry,
+  type SpeedSummary,
   type BuddyApi,
   type BuddyState,
   type ControlState,
@@ -45,6 +46,12 @@ const api: BuddyApi = {
   },
   app: {
     relaunch: () => ipcRenderer.invoke(IPC.appRelaunch) as Promise<void>,
+  },
+  speed: {
+    summary: () => ipcRenderer.invoke(IPC.speedSummary) as Promise<SpeedSummary>,
+    run: () => ipcRenderer.invoke(IPC.speedRun) as Promise<void>,
+    onProgress: (cb) => subscribe<string>(IPC.speedProgress, cb),
+    onShow: (cb) => subscribeEmpty(IPC.panelShowSpeed, cb),
   },
   actions: {
     list: () => ipcRenderer.invoke(IPC.actionsList) as Promise<ActionLogEntry[]>,

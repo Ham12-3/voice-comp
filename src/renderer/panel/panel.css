@@ -316,3 +316,82 @@ kbd {
   justify-content: flex-end;
   margin-top: 8px;
 }
+
+/* ---------- speed ---------- */
+
+.speed-card {
+  padding: 6px 0;
+  overflow-x: auto;
+}
+
+#speed-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#speed-table th,
+#speed-table td {
+  padding: 4px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+#speed-table th:first-child,
+#speed-table td:first-child,
+#speed-table th:nth-child(2),
+#speed-table td:nth-child(2) {
+  text-align: left;
+}
+
+#speed-table th {
+  color: var(--muted);
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
+}
+
+#speed-table tr.medians td {
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+
+#speed-table td.target {
+  color: var(--muted);
+}
+
+#speed-table .ok {
+  color: #22c55e;
+}
+#speed-table .near {
+  color: #f59e0b;
+}
+#speed-table .over {
+  color: #ef4444;
+}
+
+.speed-card .note {
+  margin: 8px 14px;
+}
+
+.log-actions {
+  align-items: center;
+  gap: 12px;
+}
+
+#speed-progress {
+  margin: 0;
+  flex: 1;
+}
+
+#speed-report {
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 11px/1.5 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow-y: auto;
+}

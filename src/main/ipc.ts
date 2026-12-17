@@ -3,7 +3,7 @@
 
 import { app, ipcMain, shell } from 'electron';
 import type { ActionLog } from './actionLog';
-import { IPC } from '../shared/ipc';
+import { IPC, type SpeedSummary } from '../shared/ipc';
 import { PERMISSION_ORDER, type PermissionId } from '../shared/permissions';
 import { isSecretId } from '../shared/secrets';
 import { getPermissionReport, openPermissionSettings, requestPermission } from './permissions';
@@ -16,7 +16,14 @@ function asPermissionId(value: unknown): PermissionId {
   throw new Error(`Unknown permission: ${String(value)}`);
 }
 
-export function registerIpc(actionLog: ActionLog): void {
+export interface SpeedPort {
+  summary(): Promise<SpeedSummary>;
+  run(): Promise<void>;
+}
+
+export function registerIpc(actionLog: ActionLog, speed: SpeedPort): void {
+  ipcMain.handle(IPC.speedSummary, () => speed.summary());
+  ipcMain.handle(IPC.speedRun, () => speed.run());
   ipcMain.handle(IPC.actionsList, () => actionLog.recent(200));
   ipcMain.handle(IPC.actionsOpenFile, async () => {
     // Show the file in Finder rather than opening it in some app.

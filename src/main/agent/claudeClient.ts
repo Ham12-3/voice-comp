@@ -4,12 +4,22 @@
 // (ANTHROPIC_API_KEY, or an `ant auth login` profile in development).
 
 import Anthropic from '@anthropic-ai/sdk';
+import { Agent } from 'undici';
 import { config } from '../config';
 import { createLogger } from '../logger';
 import type { ChatMessage } from './history';
 
 const log = createLogger('claude');
-const WARM_EVERY_MS = 30_000;
+/** Re-warm if the connection has been idle this long. */
+const WARM_EVERY_MS = 20_000;
+
+/**
+ * Node's fetch closes an idle connection after 4 s, so a connection warmed on
+ * hotkey down was gone if you talked for longer. Measured: with 60 s the API
+ * keeps the connection for at least 30 s idle. Same undici major as
+ * Electron's built-in fetch.
+ */
+const keepAlive = new Agent({ keepAliveTimeout: 60_000, keepAliveMaxTimeout: 600_000 });
 
 export interface ImageInput {
   data: Buffer;
@@ -24,6 +34,8 @@ export interface StreamOptions {
   image?: ImageInput;
   /** Overrides config.llm.guideModel (used by the pointing test). */
   model?: string;
+  /** Overrides config.llm.thinking (used by the speed test). */
+  thinking?: GuideThinking;
   signal: AbortSignal;
   onText(delta: string): void;
 }
@@ -55,6 +67,19 @@ export const CONFIRM_TOOL_DEF: Anthropic.Tool = {
 };
 
 export type ThinkingMode = 'between_tools' | 'adaptive' | 'disabled';
+export type GuideThinking = 'off' | 'adaptive';
+
+/**
+ * The thinking setting for a model. "off" is `disabled` on Haiku 5.5, but
+ * Sonnet 5.5 rejects that and takes `between_tools`, and Opus 5.5 cannot turn
+ * thinking off at all (omit it and keep effort low).
+ */
+export function thinkingParam(model: string, mode: GuideThinking): Anthropic.ThinkingConfigParam | undefined {
+  if (mode === 'adaptive') return { type: 'adaptive' };
+  if (model.startsWith('claude-sonnet-5-5')) return { type: 'between_tools' };
+  if (model.startsWith('claude-opus-5-5') || model.startsWith('claude-fable')) return undefined;
+  return { type: 'disabled' };
+}
 
 export interface AgentStepOptions {
   model: string;
@@ -105,11 +130,15 @@ export class ClaudeClient {
   }
 
   async stream(opts: StreamOptions): Promise<StreamResult> {
+    const model = opts.model ?? config.llm.guideModel;
+    const thinking = thinkingParam(model, opts.thinking ?? config.llm.thinking);
+    this.lastWarm = Date.now();
     const stream = this.get().messages.stream(
       {
-        model: opts.model ?? config.llm.guideModel,
+        model,
         max_tokens: config.llm.maxTokens,
         output_config: { effort: config.llm.effort },
+        ...(thinking ? { thinking } : {}),
         system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
         messages: [...opts.history, { role: 'user', content: userContent(opts) }],
       },
@@ -139,6 +168,7 @@ export class ClaudeClient {
         : opts.thinking === 'disabled'
           ? { type: 'disabled' }
           : { type: 'adaptive' };
+    this.lastWarm = Date.now();
     const stream = this.get().messages.stream(
       {
         model: opts.model,
@@ -176,7 +206,8 @@ export class ClaudeClient {
   private get(): Anthropic {
     const key = this.getKey();
     if (!this.client || key !== this.clientKey) {
-      this.client = key ? new Anthropic({ apiKey: key }) : new Anthropic();
+      const fetchOptions = { dispatcher: keepAlive } as Anthropic.RequestOptions['fetchOptions'];
+      this.client = key ? new Anthropic({ apiKey: key, fetchOptions }) : new Anthropic({ fetchOptions });
       this.clientKey = key;
     }
     return this.client;

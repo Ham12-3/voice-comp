@@ -51,7 +51,7 @@ export interface CalibrationReport {
 
 export async function runPointingTest(claude: ClaudeClient, seed = Date.now() % 1_000_000): Promise<CalibrationReport> {
   const { html, targets } = buildCalibrationPage(seed);
-  const { image, truth } = await renderPage(html, targets);
+  const { image, truth } = await renderCalibrationPage(html, targets);
 
   const results: FormatResult[] = [];
   for (const format of ['png', 'jpeg'] as const) {
@@ -97,7 +97,7 @@ export function describeReport(r: CalibrationReport): string {
   ].join('\n');
 }
 
-async function renderPage(
+export async function renderCalibrationPage(
   html: string,
   targets: CalibrationTarget[],
 ): Promise<{ image: Electron.NativeImage; truth: Map<string, { x: number; y: number }> }> {

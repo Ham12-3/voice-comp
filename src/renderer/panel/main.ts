@@ -4,6 +4,7 @@
 import type { PermissionId, PermissionInfo, PermissionReport } from '../../shared/permissions';
 import { mountActionLog } from './actionLog';
 import { mountKeys } from './keys';
+import { mountSpeed } from './speed';
 import { STATUS_LABEL, actionFor, summaryText } from './view';
 
 const list = document.getElementById('perm-list') as HTMLUListElement;
@@ -118,6 +119,10 @@ api.hotkey.onState((s) => {
 // ---------- API keys ----------
 
 void mountKeys(document.getElementById('key-list') as HTMLUListElement);
+
+// ---------- speed ----------
+
+mountSpeed();
 
 // ---------- action log ----------
 

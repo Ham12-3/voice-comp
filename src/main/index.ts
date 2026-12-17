@@ -12,6 +12,8 @@ import { registerIpc } from './ipc';
 import { createLogger, initLogger } from './logger';
 import { getPermissionReport } from './permissions';
 import { describeReport, runPointingTest } from './screen/calibration';
+import { runSpeedTest } from './speed/speedTest';
+import { summarize } from './speed/stats';
 import { loadSecrets } from './secrets';
 import { AppTray } from './tray';
 import { Overlay } from './windows/overlay';
@@ -40,12 +42,49 @@ async function start(): Promise<void> {
 
   await loadSecrets();
   const actionLog = new ActionLog(join(app.getPath('userData'), 'logs'));
-  registerIpc(actionLog);
-
   const overlay = new Overlay();
   const panel = new Panel();
   let assistant: Assistant | undefined;
   let testing = false;
+  let lastSpeedTest: string | undefined;
+
+  const speedTest = async () => {
+    if (testing || !assistant) return;
+    await panel.show();
+    panel.send(IPC.panelShowSpeed);
+    const { response } = await dialog.showMessageBox({
+      type: 'question',
+      buttons: ['Run speed test', 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+      message: 'Run the speed test?',
+      detail:
+        'It takes about a minute and uses your keys: about 24 small Claude calls (9 on Sonnet), a few seconds of Deepgram audio and a few hundred ElevenLabs characters. Roughly 5 to 10 cents in all. Test audio comes from the macOS voice; nothing is recorded.',
+    });
+    if (response !== 0) return;
+    testing = true;
+    const progress = (text: string) => panel.send(IPC.speedProgress, text);
+    try {
+      const report = await runSpeedTest({ ...assistant.speedDeps(), progress });
+      lastSpeedTest = `${new Date(report.ts).toLocaleString()}\n\n${report.text}`;
+      progress('');
+      app.focus({ steal: true });
+      await dialog.showMessageBox({ type: 'info', message: 'Speed test', detail: report.text });
+    } catch (err) {
+      log.error('speed test failed', { err: String(err) });
+      progress(`Speed test failed: ${describeClaudeError(err)}`);
+    } finally {
+      testing = false;
+    }
+  };
+
+  registerIpc(actionLog, {
+    summary: async () => {
+      const s = summarize(assistant ? await assistant.timings.recent() : []);
+      return lastSpeedTest ? { ...s, lastTest: lastSpeedTest } : s;
+    },
+    run: () => speedTest(),
+  });
   const pointingTest = async () => {
     if (testing || !assistant) return;
     testing = true;
@@ -73,9 +112,15 @@ async function start(): Promise<void> {
     openActionLog: () =>
       void panel.show().then(() => panel.send(IPC.panelShowLog)),
     runPointingTest: () => void pointingTest(),
+    runSpeedTest: () => void speedTest(),
+    openSpeed: () => void panel.show().then(() => panel.send(IPC.panelShowSpeed)),
     getMode: () => config.mode.setting,
     setMode: (mode) => {
       config.mode.setting = mode;
+    },
+    isJpeg: () => config.screen.format === 'jpeg',
+    setJpeg: (on) => {
+      config.screen.format = on ? 'jpeg' : 'png';
     },
     isFastDo: () => config.do.fast,
     setFastDo: (on) => {

@@ -1,7 +1,7 @@
 // One JSON line per interaction in <userData>/logs/timings.jsonl, plus a
 // one-line console summary. Speed is the main feature, so measure it.
 
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createLogger } from './logger';
 
@@ -49,14 +49,27 @@ export interface TimingSink {
 export class JsonlTimingSink implements TimingSink {
   private readonly file: string;
   private ready: Promise<unknown>;
+  private readonly kept: TimingRecord[] = [];
 
-  constructor(dir: string) {
+  constructor(
+    dir: string,
+    private readonly keep = 100,
+  ) {
     this.file = join(dir, 'timings.jsonl');
-    this.ready = mkdir(dir, { recursive: true }).catch(() => undefined);
+    this.ready = mkdir(dir, { recursive: true })
+      .then(() => this.loadTail())
+      .catch(() => undefined);
     log.info('timings file', { file: this.file });
   }
 
+  /** The latest records, oldest first (for the panel's speed table). */
+  async recent(): Promise<TimingRecord[]> {
+    await this.ready;
+    return this.kept.slice();
+  }
+
   write(record: TimingRecord): void {
+    this.remember(record);
     const m = record.ms;
     log.info(
       `turn ${record.turnId} ${record.mode} ${record.outcome}: release->final ${fmt(m.releaseToFinalTranscript)}, ` +
@@ -65,6 +78,28 @@ export class JsonlTimingSink implements TimingSink {
     this.ready = this.ready.then(() =>
       appendFile(this.file, JSON.stringify(record) + '\n').catch(() => undefined),
     );
+  }
+
+  private remember(r: TimingRecord): void {
+    this.kept.push(r);
+    if (this.kept.length > this.keep) this.kept.splice(0, this.kept.length - this.keep);
+  }
+
+  /** Earlier sessions' records, so the speed table is not empty after a restart. */
+  private async loadTail(): Promise<void> {
+    const size = await stat(this.file).then((s) => s.size, () => 0);
+    if (size === 0 || size > 5_000_000) return;
+    const lines = (await readFile(this.file, 'utf8')).trim().split('\n').slice(-this.keep);
+    const earlier: TimingRecord[] = [];
+    for (const line of lines) {
+      try {
+        earlier.push(JSON.parse(line) as TimingRecord);
+      } catch {
+        // skip a torn line
+      }
+    }
+    this.kept.unshift(...earlier);
+    if (this.kept.length > this.keep) this.kept.splice(0, this.kept.length - this.keep);
   }
 }
 

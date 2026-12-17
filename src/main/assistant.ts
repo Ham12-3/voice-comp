@@ -22,6 +22,7 @@ import { createLogger } from './logger';
 import { Orchestrator, type UiPort } from './orchestrator';
 import { ScreenService } from './screen/capture';
 import { getSecret } from './secrets';
+import type { SpeedTestDeps } from './speed/speedTest';
 import { JsonlTimingSink } from './timings';
 import { DeepgramFluxClient } from './voice/stt/deepgram';
 import { ElevenLabsTts } from './voice/tts/elevenlabs';
@@ -35,6 +36,9 @@ export interface Assistant {
   orchestrator: Orchestrator;
   claude: ClaudeClient;
   hotkeys: HotkeyService;
+  timings: JsonlTimingSink;
+  /** The providers the speed test measures; undefined where there is no key. */
+  speedDeps(): Omit<SpeedTestDeps, 'progress'>;
   stop(): void;
 }
 
@@ -67,6 +71,8 @@ export function createAssistant(
   };
 
   const claude = new ClaudeClient(() => getSecret('anthropic'));
+  const stt = new DeepgramFluxClient(() => getSecret('deepgram'));
+  const timings = new JsonlTimingSink(join(app.getPath('userData'), 'logs'));
   const elevenlabs = new ElevenLabsTts(() => getSecret('elevenlabs'));
   const systemTts = new SystemTts();
   const pickTts = (): TtsClient => {
@@ -96,7 +102,7 @@ export function createAssistant(
   );
 
   const orchestrator = new Orchestrator({
-    stt: new DeepgramFluxClient(() => getSecret('deepgram')),
+    stt,
     pickTts,
     llm: {
       model: config.llm.guideModel,
@@ -106,7 +112,7 @@ export function createAssistant(
     },
     ui,
     history: new ChatHistory(config.llm.historyTurns),
-    timings: new JsonlTimingSink(join(app.getPath('userData'), 'logs')),
+    timings,
     screen: screenService,
     agent: {
       model: () => (config.do.fast ? config.do.fastModel : config.do.model),
@@ -217,6 +223,13 @@ export function createAssistant(
     orchestrator,
     claude,
     hotkeys,
+    timings,
+    speedDeps: () => ({
+      claude,
+      ...(getSecret('deepgram') ? { stt } : {}),
+      ...(getSecret('elevenlabs') ? { elevenlabs } : {}),
+      systemTts,
+    }),
     stop: () => {
       hotkeys.stop();
       ipcMain.off(IPC.micFrame, onFrame);

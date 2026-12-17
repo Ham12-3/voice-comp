@@ -21,6 +21,11 @@ export interface AppConfig {
   llm: {
     guideModel: string;
     effort: Effort;
+    /**
+     * Guide mode thinking. "off" answers sooner; the speed test measures
+     * whether pointing gets worse without it.
+     */
+    thinking: 'off' | 'adaptive';
     maxTokens: number;
     /** Text turns (user + assistant pairs) kept in history. */
     historyTurns: number;
@@ -128,6 +133,7 @@ export const defaultConfig: AppConfig = {
   llm: {
     guideModel: 'claude-haiku-5-5',
     effort: 'low',
+    thinking: 'off',
     maxTokens: 1024,
     historyTurns: 10,
   },

@@ -6,7 +6,7 @@ A desktop voice buddy that lives next to your cursor. Hold a hotkey, talk, and i
 - Changes from the spec, and the docs we checked: [docs/decisions.md](docs/decisions.md)
 - Done: **M0** (skeleton and permissions). Checklist: [docs/M0-acceptance.md](docs/M0-acceptance.md)
 - Done: **M1** (voice loop). Checklist: [docs/M1-acceptance.md](docs/M1-acceptance.md)
-- Current milestone: **M4** (Safety). Checklist: [docs/M4-acceptance.md](docs/M4-acceptance.md)
+- Current milestone: **M5** (Speed). Checklist: [docs/M5-acceptance.md](docs/M5-acceptance.md)
 
 ## API keys
 
